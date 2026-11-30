@@ -1,226 +1,119 @@
-# iDRAC Fan Control 日常 Runbook
+# iDRAC Fan Control 維運手冊
 
-這份文件給已完成初始設定的操作者。第一次安裝、參數定義與架構請先看 [README.md](README.md)；遇到錯誤則直接跳到 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。
+首次部署請先完成[快速開始](README.zh-TW.md)的唯讀診斷、風扇寫入與還原測試。TrueNAS Apps 的安裝和復原步驟請見 [TrueNAS 指南](docs/TRUENAS.md)。
 
-## 每次變更前的安全習慣
+## 查看服務狀態
 
-```text
-編輯 .env → validate → diagnose → manual 小幅測試 → restore → 啟動 auto
-```
-
-永遠保留一個能登入 iDRAC Web UI 的工作階段。`diagnose` 只讀取，不等於 `manual` 已在你的機型上驗證；第一次仍應完成一次低速、一次保守速度與一次 restore。
-
-## 每日操作
-
-啟動、查看狀態與持續 log：
-
-```bash
-docker compose up -d
+~~~bash
 docker compose ps
-docker logs -f idrac-fan-control
-tail -f logs/fan_control.log
-```
+docker compose logs --tail 100 idrac-fan-control
+tail -n 100 logs/fan_control.log
+~~~
 
-`fan_control.log` 的每一筆成功 cycle 會包含 status、決策溫度、level、fan 與來源細節。若 container 顯示 `unhealthy`，不要只重啟；先執行：
+`fan_control.log` 記錄控制週期的狀態、決策溫度、速度和感測來源。Compose 的健康檢查根據紀錄的新鮮程度判斷控制迴圈是否持續運作。遇到 `unhealthy` 時，先比對容器日誌與唯讀診斷輸出。 [故障排除](docs/TROUBLESHOOTING.md)
 
-```bash
-docker compose run --rm idrac-fan-control healthcheck
-docker compose run --rm idrac-fan-control diagnose
-```
+## 運作模式與指令
 
-執行一次控制（適合維護視窗）：
+在專案目錄執行 `docker compose run --rm idrac-fan-control <指令>`。在已安裝 Bash、GNU coreutils、ipmitool 和所選來源依賴的 Linux 主機上，也可以用 `src/FanControlWithEsxiSmart.sh <指令>`，並從程序環境提供設定。腳本本身不會載入 Compose 的 `.env`。
 
-```bash
-docker compose run --rm idrac-fan-control once
-```
+| 指令 | 行為 |
+| --- | --- |
+| `config` | 顯示目前設定摘要及憑證設定狀態 |
+| `validate` | 驗證設定格式、佔位值與選用的依賴 |
+| `diagnose` | 唯讀檢查 iDRAC、各來源與預計套用的轉速 |
+| `status` | 讀取 iDRAC 機箱與溫度感測器 |
+| `once` | 執行一次溫度決策並寫入風扇速度 |
+| `manual 100` | 設定指定百分比，範圍 1–100。沒有參數時可用 `MANUAL_FAN_SPEED` |
+| `restore` | 將風扇交回 Dell 自動控制 |
+| `auto` | 持續監測溫度並依曲線控制風扇 |
+| `healthcheck` | 檢查設定與 auto 模式的控制週期紀錄 |
 
-查看不改變風扇的摘要：
+`manual` 和 `once` 執行後會保留已套用的速度。執行前先停掉持續控制的服務，完成後以 `restore` 交還控制。設定 `DRY_RUN=true` 時，程式只列印預計執行的 IPMI 指令。`diagnose` 會將 IPMI 連線標為 `SKIP`，並以非零狀態結束。
 
-```bash
-docker compose run --rm idrac-fan-control config
-docker compose run --rm idrac-fan-control status
-```
+## 停止與緊急復原
 
-## TUI 設定與變更流程
+溫度或轉速異常時，從 iDRAC Web UI 或主控台查看實機。同一台 iDRAC 只應由一個控制器寫入風扇設定。停止控制器後執行一次 `restore`，確認 Dell 自動控制已恢復。
 
-```bash
-make tui
-```
-
-TUI 的每個子頁會直接更新 `.env`，退出時不會自動啟動服務。建議順序：
-
-1. `Review redacted configuration` 確認來源、曲線與 fail-safe；密碼只會顯示為 set／長度。
-2. `Validate configuration` 修正所有 ERROR；不要把 WARN 當成成功的替代品。
-3. `Run read-only diagnostics` 確認每個選取的 source 都是 PASS。
-4. 回到 shell，執行 `docker compose up -d`。
-
-如果只要改一個值，手動編輯 `.env` 也可以；不要直接改容器裡的檔案，因為 container 會被重建。
-
-## 手動風扇與還原
-
-先在低風險維護時段測試：
-
-```bash
-docker compose run --rm idrac-fan-control manual 30
-docker compose run --rm idrac-fan-control status
-docker compose run --rm idrac-fan-control manual 70
+~~~bash
+docker compose stop idrac-fan-control
 docker compose run --rm idrac-fan-control restore
-```
+~~~
 
-`manual` 的百分比範圍是 1–100；`restore` 送出 `raw 0x30 0x30 0x01 0x01`，將控制權交還 Dell。不要用 `DRY_RUN=true` 來判斷真實硬體反應，它只會顯示命令而不觸碰 iDRAC。
+若 `restore` 失敗，先確認控制器已停止，修復 iDRAC 連線或從實機管理介面處理。Dell 提供依機型和授權而異的原廠散熱設定。 [Dell PowerEdge 散熱設定](https://www.dell.com/support/kbdoc/en-us/000257346/poweredge-how-to-change-the-fan-speed-offset)
 
-## 緊急程序
+`RESTORE_AUTO_ON_EXIT=true` 會在 `auto` 正常退出時嘗試還原。輪詢間隔或讀取溫度時收到停止訊號，控制器可以立即開始還原。若正在寫入風扇設定，會等該指令完成或逾時。Compose 預設允許 `2m` 停機時間。調高 `COMMAND_TIMEOUT` 時，將 `IDRAC_STOP_GRACE_PERIOD` 設為兩倍逾時以上，並留一些清理時間。連線中斷或被強制終止時，遠端還原可能失敗。 [Compose 停機時間](https://docs.docker.com/reference/compose-file/services/#stop_grace_period)
 
-遇到溫度異常、噪音失控、來源讀值不可信或不確定目前狀態時：
+## 調整設定
 
-1. 立即還原 Dell 自動控制。
+修改 `.env` 或執行 `make tui`，接著執行：
 
-   ```bash
-   docker compose run --rm idrac-fan-control restore
-   ```
-
-2. 停止 controller，避免下一個 cycle 再次覆寫設定。
-
-   ```bash
-   docker compose down
-   ```
-
-3. 從 iDRAC Web UI 或實體主控台確認溫度與風扇；必要時保持 Dell 自動模式。
-
-4. 保存當下輸出供除錯：
-
-   ```bash
-   docker compose run --rm idrac-fan-control config > config-after-incident.txt
-   docker compose run --rm idrac-fan-control diagnose 2>&1 | tee diagnose-after-incident.txt
-   cp .env .env.after-incident
-   chmod 600 .env.after-incident
-   ```
-
-5. 修正來源、曲線或管理網路後，重新走一次 `validate → diagnose → manual → restore`，才恢復 `auto`。
-
-## 常見變更
-
-### 改用 iDRAC sensors，不依賴 ESXi
-
-```dotenv
-TEMPERATURE_SOURCES=idrac
-```
-
-### 混合 ESXi 與 iDRAC
-
-```dotenv
-TEMPERATURE_SOURCES=esxi,idrac
-ESXI_HOST=192.0.2.20
-ESXI_USERNAME=root
-ESXI_SSH_KEY=/run/secrets/esxi_ed25519
-DRIVE_DEVICE=t10.NVMe____full_identifier
-```
-
-準備 key volume（不要提交 `secrets/`）：
-
-```bash
-mkdir -p secrets
-cp ~/.ssh/esxi_ed25519 secrets/esxi_ed25519
-chmod 600 secrets/esxi_ed25519
-```
-
-### TrueNAS CD6 與其他 VM 的 GPU
-
-目前 TrueNAS 25.10 主機上的 Kioxia CD6 controller device 是 `/dev/nvme1`。先在 host 唯讀確認：
-
-```bash
-sudo smartctl -A -j /dev/nvme1 | jq '.temperature.current'
-```
-
-設定 CD6 與多台 NVIDIA VM：
-
-```dotenv
-TEMPERATURE_SOURCES=linux_disk,remote_gpu
-LINUX_DISK_DEVICES=/dev/nvme1
-LINUX_DISK_TEMP_OFFSET=0
-
-REMOTE_GPU_HOSTS=gpu-vm-1,gpu-vm-2
-REMOTE_GPU_USERNAME=monitor
-REMOTE_GPU_SSH_KEY=/run/secrets/gpu_vms_ed25519
-REMOTE_GPU_PASSWORD=
-REMOTE_GPU_SSH_PORT=22
-REMOTE_GPU_TEMP_OFFSET=15
-```
-
-在 `docker-compose.yml` 的 service 加入精確 device mapping：
-
-```yaml
-devices:
-  - /dev/nvme1:/dev/nvme1
-```
-
-每台 GPU VM 必須讓該 SSH 帳號可執行唯讀的 `nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits`。設定後先跑 `validate` 與 `diagnose`；預期同時看到 `source:linux_disk`、`source:remote_gpu` 和 decision preview。詳見 [Temperature source interface](docs/TEMPERATURE_SOURCES.md)。
-
-### 啟用 GPU
-
-```dotenv
-TEMPERATURE_SOURCES=idrac,gpu
-GPU_TEMP_OFFSET=15
-```
-
-同時確認 Compose 的 `gpus: all` 已啟用、主機有 NVIDIA Container Toolkit，再用 `diagnose` 驗證；GPU 失敗不應被悄悄當作 0°C。
-
-### 線性插值與階梯模式
-
-```dotenv
-FAN_SPEED_INTERPOLATION=true
-```
-
-預設開啟，舊 `.env` 沒有此選項也會啟用。TUI 的 **Fan curve** 可切換，Compose 經由既有 `env_file: .env` 傳入；修改後需重建容器才會套用。`config` 與唯讀 `diagnose` 會顯示目前模式及遲滯是否生效。
-
-插值以 `TEMP_LOW/MEDIUM/HIGH/CRITICAL` 及相對應的 `FAN_SPEED_LOW/MEDIUM/HIGH/CRITICAL` 為錨點，錨點間線性計算並向上取整為整數 duty。低於 `TEMP_LOW` 保留 `FAN_SPEED_IDLE`，達到／超過 `TEMP_CRITICAL` 固定為 critical speed；idle 與 low 不同時在 `TEMP_LOW` 會跳差，沒有另設 idle 溫度錨點。例如閾值 `65/70/75/80`、速度 `30/35/45/60/65` 時，`70/71/72/73/74/75°C` 對應 `45/48/51/54/57/60%`。
-
-插值模式不使用 `HYSTERESIS`，不受前次 level 限制。每次收集後立即依需求升降速，同 level 內也會更新；整數 duty 相同時不重送命令。不加入額外平滑、PID 或速率限制。感測器最大值、offset、異常讀值過濾與 fail-safe 保護維持原有行為。
-
-若要恢復原本階梯模式與降檔遲滯：
-
-```dotenv
-FAN_SPEED_INTERPOLATION=false
-HYSTERESIS=3
-```
-
-此時每檔維持固定速度；Hysteresis 只延遲降檔，溫度降到前一檔閾值減 `HYSTERESIS`（含等號）就釋放。升檔不延遲，critical 仍會立即生效。
-
-### 提高感測器失敗時的保護
-
-```dotenv
-FAILSAFE_ON_ERROR=true
-FAILSAFE_FAN_SPEED=80
-```
-
-`FAILSAFE_FAN_SPEED` 必須不低於 `FAN_SPEED_CRITICAL`；`validate` 會拒絕不安全的遞減曲線。
-
-## 更新與回復
-
-```bash
-git pull --ff-only
-docker compose pull
+~~~bash
+docker compose run --rm idrac-fan-control validate
+docker compose run --rm idrac-fan-control diagnose
 docker compose up -d
-docker compose ps
-```
+~~~
 
-更新前先備份設定（不要提交到 Git）：
+TUI 會寫入 `.env` 並將權限設為 `600`。如需覆寫檔案位置，執行 `src/fan-control-tui.sh --config /path/to/staging.env`。將 SSH 私鑰放進唯讀掛載的 `./secrets/`，在設定檔使用容器內的 `/run/secrets/<檔名>`。請勿分享 `.env`、私鑰或未遮罩的管理位址。參數及其用途列在 [.env.example](.env.example)。
 
-```bash
-cp .env ".env.backup.$(date +%Y%m%d-%H%M%S)"
-chmod 600 .env.backup.*
-```
+### 決定哪些溫度來源必須可用
 
-若新 image 行為不符預期，先 `restore`、`down`，再切回已知版本 image 或回復程式碼；不要在風扇已異常時反覆 `up`。
+`TEMPERATURE_SOURCES` 支援 `idrac`、`esxi`、`linux_disk`、`gpu`、`remote_gpu`。如果磁碟和 iDRAC 溫度都要納入控制，可以設定：
 
-## 維護與驗證
+~~~dotenv
+TEMPERATURE_SOURCES=idrac,linux_disk
+REQUIRED_TEMPERATURE_SOURCES=idrac,linux_disk
+LINUX_DISK_DEVICES=/dev/nvme1
+FAILSAFE_ON_ERROR=true
+FAILSAFE_FAN_SPEED=70
+~~~
 
-```bash
-make test
-make validate
-make docker-build
-```
+在 Compose 的 `devices` 掛載 `/dev/nvme1:/dev/nvme1`。必要來源的清單須為已啟用來源的子集，每個必要來源至少要有一筆有效讀值。例如 `linux_disk` 包含三顆磁碟時，其中任一顆有效就滿足此條件。留空沿用舊設定只要有一個有效來源就繼續計算的行為。當必要來源失聯，或所有讀值都無效時，啟用的 fail-safe 會依 `FAILSAFE_FAN_SPEED` 運作。該速度須大於或等於 `FAN_SPEED_CRITICAL`。若關閉 fail-safe，該輪會記錄錯誤並保留已套用的風扇設定。 [磁碟、ESXi 與遠端 GPU 設定](docs/TEMPERATURE_SOURCES.md)
 
-長時間運行請確認 `logs/` 有輪替策略；專案只負責寫入單一 log，不會替主機設定 logrotate。建議以主機的 logrotate 或 journald retention 管理容量。
+### 讀取本機 NVIDIA GPU
 
-文件最後檢視：2026-08-15。
+主機須有 NVIDIA 驅動和 Container Toolkit。把 `gpu` 加入 `TEMPERATURE_SOURCES`，並在所有 Compose 命令使用同一組檔案。
+
+~~~bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm idrac-fan-control diagnose
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+~~~
+
+遠端 `remote_gpu` 由 SSH 讀取 VM 上的 `nvidia-smi`，控制器主機只需管理網路和 SSH 憑證。 [Docker GPU 支援](https://docs.docker.com/compose/how-tos/gpu-support/)
+
+### 調整風扇曲線
+
+控制器以套用各來源溫度偏移量後的最大值決定轉速。來源回報的原始值須介於 −20°C 和 150°C。GPU 預設扣除 15°C，可依散熱需求調整。
+
+| 溫度門檻 | 轉速設定 | 預設值 |
+| --- | --- | --- |
+| 低於 `TEMP_LOW` | `FAN_SPEED_IDLE` | 30% |
+| `TEMP_LOW=65` | `FAN_SPEED_LOW` | 30% |
+| `TEMP_MEDIUM=70` | `FAN_SPEED_MEDIUM` | 40% |
+| `TEMP_HIGH=75` | `FAN_SPEED_HIGH` | 50% |
+| `TEMP_CRITICAL=80` | `FAN_SPEED_CRITICAL` | 60% |
+
+`FAN_SPEED_INTERPOLATION=true` 時，四個溫度門檻之間以線性插值計算並向上取整。低於最低門檻固定使用 idle，達到最高門檻後固定用 critical。上述預設曲線在 73°C 時為 46%。設成 `false` 後為階梯模式，升檔立即生效，降到上一檔門檻減去 `HYSTERESIS` 時才降檔。
+
+## 升級與回復
+
+1. 複製現有 `.env`、Compose 檔和自訂的裝置或 GPU 掛載。從運行中的容器記下目前的映像 digest。若本機映像沒有遠端 digest，保留它的本機 tag 供回復使用。
+
+   ~~~bash
+   install -m 600 .env .env.before-upgrade
+   docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+     "$(docker inspect --format '{{.Image}}' idrac-fan-control)"
+   ~~~
+
+2. 更新 repo 和 Compose 設定，保留原本已驗證的來源及自訂掛載。於 `.env` 設 `IDRAC_FAN_CONTROL_IMAGE` 為[已發布映像](https://github.com/DF-wu/iDRACFanSpeedControl/pkgs/container/idrac-fan-control)的 tag 或完整 digest。未設定時使用 `latest`。
+3. 執行 `docker compose pull`、`validate`、`diagnose`。停止舊服務並確認還原後，再執行 `docker compose up -d`，觀察第一輪及實際負載下的溫度。
+4. 若須回復，停掉新版並還原 Dell 自動控制。還原備份的設定，將 `IDRAC_FAN_CONTROL_IMAGE` 指向原先的映像。如果一起回復了舊 Compose 檔，直接設定其中的 `image:`。用原版本支援的診斷指令驗證，再重新啟動。
+
+長時間運行時，請用主機的日誌輪替機制管理 `logs/fan_control.log` 容量。
+
+## 開發時驗證
+
+~~~bash
+make test-container
+~~~
+
+這個目標會建置本機映像，並在無網路的容器執行模擬測試。可用 `make docker-build` 只建置映像，再為所有 Compose 操作設定 `IDRAC_FAN_CONTROL_IMAGE=idrac-fan-control:local`。硬體、網路及韌體相容性仍須針對實機檢查。
