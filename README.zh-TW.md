@@ -4,6 +4,12 @@
 
 依溫度曲線調整 Dell PowerEdge 的風扇。除了 iDRAC 感測器，也可讀取 ESXi NVMe、Linux 磁碟 SMART，以及本機或遠端 NVIDIA GPU。程式會用套用各來源偏移量後的最高有效溫度決定轉速。
 
+## 試玩終端機儀表板
+
+在專案目錄執行 `make monitor-demo`，就能看模擬溫度和風扇占空比的動畫，無需接硬體或設定帳密。按 `d` 切換負載、`f` 模擬感測器失聯、`q` 離開。
+
+服務開始寫日誌後，執行 `make monitor`，或在 `make tui` 選 **Live dashboard**，即可從週期日誌唯讀查看最新狀態與近期趨勢。 [儀表板指令](USAGE_GUIDE.md#即時儀表板)
+
 ## 安裝前
 
 - 準備有 Compose 外掛（`docker compose`）的 Docker 主機，並確認能透過 UDP 623 連到 iDRAC。使用 Docker Apps 的 TrueNAS SCALE 可從 [Apps → Install via YAML](docs/TRUENAS.md) 安裝。
