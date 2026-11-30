@@ -78,7 +78,9 @@ Each remote host must have `nvidia-smi` in its non-interactive SSH `PATH`. Use a
 nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits
 ```
 
-Run `validate`, then `diagnose`. A healthy result includes one `source:linux_disk` row, one combined `source:remote_gpu` row, and a decision preview. A multi-device source passes when at least one configured target returns a reading and logs a warning for each failed target. `diagnose` returns nonzero when an enabled source returns no readings. Automatic control continues with remaining valid sources; if every source fails, the configured fail-safe applies.
+Run `validate`, then `diagnose`. A healthy result includes one `source:linux_disk` row, one combined `source:remote_gpu` row, and a decision preview. A multi-device source passes when at least one configured target returns a usable reading. The controller logs a warning for failed targets. `diagnose` returns nonzero if any enabled source has no usable readings.
+
+In automatic control, `REQUIRED_TEMPERATURE_SOURCES` is a comma-separated subset of `TEMPERATURE_SOURCES`. During a cycle, each required source must supply at least one usable reading after plausibility and offset checks. If any required source has none, or no valid readings remain at all, the controller uses the configured fail-safe when enabled. Leave `REQUIRED_TEMPERATURE_SOURCES` empty to keep calculating from the remaining usable readings when individual sources fail. In the example, set `REQUIRED_TEMPERATURE_SOURCES=linux_disk,remote_gpu` if the CD6 and GPU source both need to contribute. This checks the presence of a usable reading per source. The remote GPU source can still pass with one of the two VMs offline.
 
 ## Upstream references
 
