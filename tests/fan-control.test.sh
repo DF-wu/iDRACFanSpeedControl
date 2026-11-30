@@ -699,6 +699,92 @@ test_control_cycle_interpolation_and_recovery() (
     printf '%s\n' "$PASS_COUNT"
 )
 
+test_required_source_failure_and_recovery() (
+    TEMPERATURE_SOURCES=idrac,linux_disk WITH_GPU_TEMP=false
+    REQUIRED_TEMPERATURE_SOURCES=' Linux_Disk,linux_disk '
+    FAILSAFE_ON_ERROR=true FAILSAFE_FAN_SPEED=100 LAST_SPEED="" LAST_LEVEL=""
+    local disk_temperature=11759
+    get_idrac_temperatures() { printf 'idrac\tInlet\t27\n'; }
+    get_linux_disk_temperatures() { printf 'linux_disk\tnvme1\t%s\n' "$disk_temperature"; }
+    set_fan_speed() { return 0; }
+    control_cycle >/dev/null 2>&1
+    assert_eq failsafe "$LAST_LEVEL" "invalid required source triggers fail-safe even with a cool optional source"
+    disk_temperature=55
+    control_cycle >/dev/null 2>&1
+    assert_eq idle "$LAST_LEVEL" "valid required source recovers control"
+    get_idrac_temperatures() { printf 'idrac\tInlet\t08\n'; }
+    disk_temperature=09
+    assert_contains $'9\t' "$(get_decision_temperature)" "accepts zero-padded decimal readings"
+    REQUIRED_TEMPERATURE_SOURCES=gpu
+    if validate_sources >/dev/null 2>&1; then fail "required source must be configured"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_ipmi_password_stays_out_of_arguments() (
+    DRY_RUN=false IDRAC_PASSWORD='secret with spaces'
+    timeout() {
+        [[ "$IPMI_PASSWORD" == "$IDRAC_PASSWORD" ]] || return 1
+        printf '%s\n' "$@"
+    }
+    local output
+    output="$(run_ipmitool mc info)"
+    assert_contains '-E' "$output" "instructs ipmitool to read the environment"
+    if [[ "$output" == *"$IDRAC_PASSWORD"* ]]; then fail "password is visible in command arguments"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_ambiguous_ipmi_writes_reset_applied_speed() (
+    interpolation_test_curve
+    local reading=65 failure='' restores=0 speed_writes=0
+    LAST_SPEED="" LAST_LEVEL=""
+    get_decision_temperature() { printf '%s\tTest sensor\n' "$reading"; }
+    run_ipmitool() {
+        case "$*" in
+            'raw 0x30 0x30 0x01 0x00') [[ "$failure" != enable ]] ;;
+            'raw 0x30 0x30 0x01 0x01') restores=$((restores + 1)) ;;
+            'raw 0x30 0x30 0x02 '*) speed_writes=$((speed_writes + 1)); [[ "$failure" != speed ]] ;;
+            *) return 1 ;;
+        esac
+    }
+    control_cycle >/dev/null 2>&1
+    reading=70 failure=speed
+    if control_cycle >/dev/null 2>&1; then fail "failed speed write must fail cycle"; fi
+    assert_eq '' "$LAST_SPEED" "rollback invalidates cached duty"
+    assert_eq 1 "$restores" "failed speed write attempts restore"
+    reading=65 failure=''
+    control_cycle >/dev/null 2>&1
+    assert_eq 3 "$speed_writes" "previous successful duty is reapplied after rollback"
+    reading=70 failure=enable
+    if control_cycle >/dev/null 2>&1; then fail "failed manual enable must fail cycle"; fi
+    assert_eq '' "$LAST_SPEED" "ambiguous manual enable invalidates cached duty"
+    assert_eq 2 "$restores" "failed manual enable also attempts restore"
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_diagnose_rejects_bad_source_without_refreshing_log() (
+    TEMPERATURE_SOURCES=idrac,linux_disk WITH_GPU_TEMP=false DRY_RUN=false
+    LOG_DIR="$(mktemp -d)"
+    trap 'rm -rf "$LOG_DIR"' EXIT
+    printf 'previous cycle\n' > "$LOG_DIR/$LOG_FILE"
+    touch -d @1 "$LOG_DIR/$LOG_FILE"
+    local output
+    run_ipmitool() { [[ "$*" == 'mc info' ]]; }
+    get_idrac_temperatures() { printf 'idrac\tInlet\t27\n'; }
+    get_linux_disk_temperatures() { printf 'linux_disk\tnvme1\t11759\n'; }
+    if output="$(diagnose_mode 2>/dev/null)"; then
+        fail "diagnose must fail when a configured source has only implausible readings"
+    fi
+    assert_contains '[FAIL] source:linux_disk' "$output" "diagnose identifies unusable source"
+    assert_eq 1 "$(stat -c '%Y' "$LOG_DIR/$LOG_FILE")" "diagnose preserves the health log timestamp"
+    DRY_RUN=true
+    run_ipmitool() { fail "dry-run diagnostics must skip the iDRAC login probe"; }
+    output="$(diagnose_mode 2>/dev/null)" || true
+    assert_contains '[SKIP] iDRAC/IPMI' "$output" "dry-run diagnostics show the skipped connection check"
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_diagnose_interpolation_modes() (
     interpolation_test_curve
     OPERATION_MODE=auto TEMPERATURE_SOURCES=idrac WITH_GPU_TEMP=false DRY_RUN=false
@@ -721,6 +807,10 @@ test_diagnose_interpolation_modes() (
     printf '%s\n' "$PASS_COUNT"
 )
 
+run_isolated_test test_required_source_failure_and_recovery
+run_isolated_test test_ipmi_password_stays_out_of_arguments
+run_isolated_test test_ambiguous_ipmi_writes_reset_applied_speed
+run_isolated_test test_diagnose_rejects_bad_source_without_refreshing_log
 run_isolated_test test_diagnose_interpolation_modes
 test_interpolation_enabled_by_default
 run_isolated_test test_interpolation_anchors_rounding_and_bounds
