@@ -5,9 +5,8 @@ services:
     command: [diagnose]
     restart: "no"
     stop_grace_period: 2m
-    env_file:
-      - /mnt/tank/apps/idrac-fan-control/.env
     volumes:
+      - /mnt/tank/apps/idrac-fan-control/config:/config:ro
       - /mnt/tank/apps/idrac-fan-control/logs:/var/log/fan-control
       - /mnt/tank/apps/idrac-fan-control/secrets:/run/secrets:ro
     network_mode: host

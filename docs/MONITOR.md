@@ -4,7 +4,12 @@
 
 ## Try the demo
 
-Run `make monitor-demo` from the project directory in a terminal. On a Linux host without Make, run `bash src/fan-control-monitor.sh --demo`. The demo uses simulated readings.
+Run the public image in a terminal to view simulated temperatures and fan duty.
+
+~~~bash
+image=ghcr.io/df-wu/idrac-fan-control:latest
+docker run --rm -it "$image" monitor --demo
+~~~
 
 | Key | Action |
 | --- | --- |
@@ -15,35 +20,27 @@ Run `make monitor-demo` from the project directory in a terminal. On a Linux hos
 
 ## Open a live dashboard
 
-Once the controller writes its first cycle, run `make monitor` from the Compose checkout or choose **Live dashboard** in `make tui`. Both read the host's `logs/fan_control.log` by default and read `LOG_FILE` from `.env` if you changed the filename.
+After the controller writes its first cycle, mount the same configuration directory and logs from your deployment. Pass the image tag already used by that controller.
 
-With a Compose image that includes `monitor`, use the same Compose settings as the running controller.
+~~~bash
+docker run --rm -it -v "$PWD/config:/config:ro" \
+  -v "$PWD/logs:/var/log/fan-control:ro" "$image" monitor
+~~~
+
+For Compose, use the same project and service settings as the running controller. Select **Live dashboard** in `setup` when that container has the same log mount.
 
 ~~~bash
 docker compose run --rm --no-deps idrac-fan-control monitor
 ~~~
 
-To use a build from your checkout while the published image is on an older version, build it locally and set the image for that one command.
+Use `--once` for a single snapshot. Pass `--log` with the path inside the container when you use a different log directory or filename.
 
 ~~~bash
-make docker-build
-IDRAC_FAN_CONTROL_IMAGE=idrac-fan-control:local \
-  docker compose run --rm --no-deps idrac-fan-control monitor
+docker run --rm -v "$PWD/logs:/var/log/fan-control:ro" \
+  "$image" monitor --log /var/log/fan-control/fan_control.log --once
 ~~~
 
-If you store logs elsewhere, pass the host path with `--log`. For scripts or piped output, `--once` prints a single snapshot. Output without a terminal falls back to a snapshot automatically.
-
-~~~bash
-bash src/fan-control-monitor.sh --log /path/to/fan_control.log --once
-~~~
-
-For interactive use, allow at least 38 columns and 17 rows. Set `NO_COLOR=1` to disable color. If chart characters render poorly, open the dashboard with ASCII graphs.
-
-~~~bash
-bash src/fan-control-tui.sh --monitor --ascii
-~~~
-
-[TrueNAS dashboard commands](TRUENAS.md#view-the-live-dashboard)
+For interactive use, allow at least 38 columns and 17 rows. Pass `--ascii` to use ASCII graphs and `-e NO_COLOR=1` as a Docker option to disable color. [TrueNAS dashboard commands](TRUENAS.md#view-the-live-dashboard)
 
 ## Read the dashboard
 
