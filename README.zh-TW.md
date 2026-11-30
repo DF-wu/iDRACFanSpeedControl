@@ -72,10 +72,13 @@ docker compose run --rm idrac-fan-control restore
 
 啟用 `RESTORE_AUTO_ON_EXIT=true` 時，正常停止也會嘗試還原。網路中斷或容器被強制終止都可能讓還原指令無法送達。`manual` 和 `once` 會保留已套用的轉速，直到你執行 `restore`。若溫度已經異常，請立即從 iDRAC 或實體主控台確認機器狀態。 [維運與復原](USAGE_GUIDE.md)
 
+## 用設定精靈選磁碟和 GPU
+
+執行 `make tui`，選 **Quick setup wizard**。先選溫度來源，再從清單勾選要監控的 SMART 磁碟和 NVIDIA GPU。儲存前會顯示選取的裝置、溫度如何決定轉速，以及哪些來源失聯時會觸發保護轉速。 [設定精靈與計算範例](USAGE_GUIDE.md#用設定精靈選擇溫度來源)
+
 ## 接下來
 
-- 可加入磁碟、GPU，並指定哪些來源必須有有效讀值。例如啟用故障保護且設定 `REQUIRED_TEMPERATURE_SOURCES=idrac` 後，即使其他來源仍可讀，iDRAC 若缺少有效溫度就會觸發故障保護。 [溫度來源指南](docs/TEMPERATURE_SOURCES.md)
-- 執行 `make tui` 互動設定。 [設定範例與欄位說明](.env.example)
+- 溫度來源、必要來源與其他參數列在[設定範例](.env.example)。
 - [維運與升級](USAGE_GUIDE.md)涵蓋 GPU 設定、映像版本固定、風扇曲線與常用命令。[故障排除](docs/TROUBLESHOOTING.md)列出常見錯誤與診斷方式。
 - 執行 `make test-container` 在 Docker 內用模擬資料驗證程式變更。 [控制器設計與研究](docs/DESIGN.md)
 

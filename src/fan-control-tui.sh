@@ -12,13 +12,13 @@ MONITOR_SCRIPT="${SCRIPT_DIR}/fan-control-monitor.sh"
 CONFIG_KEYS=(
     IDRAC_IP IDRAC_ID IDRAC_PASSWORD IPMI_INTERFACE IPMI_TIMEOUT IPMI_RETRIES
     OPERATION_MODE CHECK_INTERVAL COMMAND_TIMEOUT DRY_RUN RESTORE_AUTO_ON_EXIT
-    TEMPERATURE_SOURCES REQUIRED_TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET
+    TEMPERATURE_SOURCES REQUIRED_TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET GPU_DEVICES
     IDRAC_SENSOR_INCLUDE_REGEX IDRAC_SENSOR_EXCLUDE_REGEX
     ESXI_HOST ESXI_USERNAME ESXI_PASSWORD ESXI_SSH_KEY ESXI_SSH_PORT
     SSH_CONNECT_TIMEOUT SSH_STRICT_HOST_KEY_CHECKING DRIVE_DEVICE
     LINUX_DISK_DEVICES LINUX_DISK_TEMP_OFFSET LINUX_DISK_NOCHECK
     REMOTE_GPU_HOSTS REMOTE_GPU_USERNAME REMOTE_GPU_PASSWORD REMOTE_GPU_SSH_KEY
-    REMOTE_GPU_SSH_PORT REMOTE_GPU_TEMP_OFFSET
+    REMOTE_GPU_SSH_PORT REMOTE_GPU_TEMP_OFFSET REMOTE_GPU_DEVICES
     TEMP_LOW TEMP_MEDIUM TEMP_HIGH TEMP_CRITICAL
     FAN_SPEED_IDLE FAN_SPEED_LOW FAN_SPEED_MEDIUM FAN_SPEED_HIGH FAN_SPEED_CRITICAL
     FAN_SPEED_INTERPOLATION HYSTERESIS FAILSAFE_ON_ERROR FAILSAFE_FAN_SPEED MANUAL_FAN_SPEED
@@ -215,7 +215,7 @@ prompt_value() {
             continue
         fi
         config_set "$key" "$value"
-        return 0
+        return $?
     done
 }
 
@@ -243,7 +243,7 @@ prompt_secret() {
             continue
         fi
         config_set "$key" "$value"
-        return 0
+        return $?
     done
 }
 
@@ -262,7 +262,7 @@ prompt_integer() {
         [[ -z "$value" ]] && value="$current"
         if [[ "$value" =~ ^[0-9]+$ ]] && (( value >= minimum && value <= maximum )); then
             config_set "$key" "$value"
-            return 0
+            return $?
         fi
         warning "Enter an integer from ${minimum} to ${maximum}."
     done
@@ -293,17 +293,18 @@ prompt_boolean() {
 configure_idrac() {
     header
     printf '%siDRAC / IPMI%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
-    prompt_value IDRAC_IP "iDRAC hostname or IP" true
-    prompt_value IDRAC_ID "iDRAC username" true
-    prompt_secret IDRAC_PASSWORD "iDRAC password" true
-    prompt_integer IPMI_TIMEOUT "IPMI per-attempt timeout (seconds)" 1 60
-    prompt_integer IPMI_RETRIES "IPMI retry count" 0 20
+    prompt_value IDRAC_IP "iDRAC hostname or IP" true || return 1
+    prompt_value IDRAC_ID "iDRAC username" true || return 1
+    prompt_secret IDRAC_PASSWORD "iDRAC password" true || return 1
+    prompt_integer IPMI_TIMEOUT "IPMI per-attempt timeout (seconds)" 1 60 || return 1
+    prompt_integer IPMI_RETRIES "IPMI retry count" 0 20 || return 1
     notice "iDRAC settings saved."
 }
 
 select_sources() {
     local choice
     local sources
+    local mode="${1:-preset}"
 
     header
     printf '%sTemperature source preset%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
@@ -325,7 +326,7 @@ select_sources() {
             5) sources="idrac,gpu" ;;
             6) sources="linux_disk,remote_gpu" ;;
             7)
-                prompt_value TEMPERATURE_SOURCES "Sources (esxi,idrac,gpu,linux_disk,remote_gpu)" true
+                prompt_value TEMPERATURE_SOURCES "Sources (esxi,idrac,gpu,linux_disk,remote_gpu)" true || return 1
                 sources="$(config_get TEMPERATURE_SOURCES)"
                 ;;
             *) warning "Choose a number from 1 to 7."; continue ;;
@@ -333,13 +334,14 @@ select_sources() {
         break
     done
 
-    config_set TEMPERATURE_SOURCES "$sources"
-    config_set WITH_GPU_TEMP "false"
-    prompt_value REQUIRED_TEMPERATURE_SOURCES "Required sources, comma-separated (- clears the list)"
-    if [[ ",$sources," == *,gpu,* ]]; then
+    config_set TEMPERATURE_SOURCES "$sources" || return 1
+    config_set WITH_GPU_TEMP "false" || return 1
+    printf 'A required source must supply at least one usable temperature each cycle.\n'
+    prompt_value REQUIRED_TEMPERATURE_SOURCES "Required sources, comma-separated (- clears the list)" || return 1
+    if [[ "$mode" == preset && ",$sources," == *,gpu,* ]]; then
         prompt_integer GPU_TEMP_OFFSET "GPU temperature offset (C)" 0 120
     fi
-    if [[ ",$sources," == *,remote_gpu,* ]]; then
+    if [[ "$mode" == preset && ",$sources," == *,remote_gpu,* ]]; then
         prompt_integer REMOTE_GPU_TEMP_OFFSET "Remote GPU temperature offset (C)" 0 120
     fi
     notice "Temperature sources saved: ${sources}"
@@ -348,41 +350,68 @@ select_sources() {
 configure_esxi() {
     header
     printf '%sESXi NVMe SMART source%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
-    prompt_value ESXI_HOST "ESXi hostname or IP" true
-    prompt_value ESXI_USERNAME "ESXi SSH username" true
-    prompt_integer ESXI_SSH_PORT "ESXi SSH port" 1 65535
-    prompt_value ESXI_SSH_KEY "SSH private key path (- clears it; blank keeps current)" false
+    prompt_value ESXI_HOST "ESXi hostname or IP" true || return 1
+    prompt_value ESXI_USERNAME "ESXi SSH username" true || return 1
+    prompt_integer ESXI_SSH_PORT "ESXi SSH port" 1 65535 || return 1
+    prompt_value ESXI_SSH_KEY "SSH private key path (- clears it; blank keeps current)" false || return 1
     if [[ -z "$(config_get ESXI_SSH_KEY 2>/dev/null || true)" ]]; then
-        prompt_secret ESXI_PASSWORD "ESXi SSH password" true
+        prompt_secret ESXI_PASSWORD "ESXi SSH password" true || return 1
     else
         warning "SSH key authentication selected; the password will be ignored."
     fi
-    prompt_value DRIVE_DEVICE "Full ESXi storage device identifier" true
+    prompt_value DRIVE_DEVICE "Full ESXi storage device identifier" true || return 1
     notice "ESXi settings saved."
 }
 
 configure_linux_disk() {
+    local inventory='' choice
     header
     printf '%sLocal Linux disk SMART source%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
-    prompt_value LINUX_DISK_DEVICES "Device paths, comma-separated" true
-    prompt_integer LINUX_DISK_TEMP_OFFSET "Disk temperature offset (C)" 0 120
-    prompt_value LINUX_DISK_NOCHECK "Power mode check (never/sleep/standby/idle)" true
+    if [[ "${1:-manual}" == discover ]]; then
+        printf 'Discover disks on this host with smartctl [Y/n]? '
+        IFS= read -r choice || return 1
+        if [[ -z "$choice" || "$choice" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            printf 'Reading device inventory. SMART probes request standby checks where supported.\n'
+            inventory="$(with_setup_config discover_smart_devices)" || true
+            if [[ -z "$inventory" ]]; then
+                warning "No disks detected. Check smartctl, jq, and device access or enter paths below."
+            fi
+        fi
+        select_inventory_devices LINUX_DISK_DEVICES "$inventory" || return 1
+    else
+        prompt_value LINUX_DISK_DEVICES "Device paths, comma-separated" true || return 1
+    fi
+    prompt_integer LINUX_DISK_TEMP_OFFSET "Disk temperature offset (C)" 0 120 || return 1
+    printf 'Use standby for disks you want to keep asleep where supported. Use never for NVMe.\n'
+    prompt_value LINUX_DISK_NOCHECK "Power mode check (never/sleep/standby/idle)" true || return 1
     notice "Linux disk settings saved. Map each device into the container before diagnostics."
 }
 
 configure_remote_gpu() {
+    local inventory='' choice
     header
     printf '%sRemote NVIDIA GPU source%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
-    prompt_value REMOTE_GPU_HOSTS "GPU VM hostnames or IPs, comma-separated" true
-    prompt_value REMOTE_GPU_USERNAME "SSH username shared by GPU VMs" true
-    prompt_integer REMOTE_GPU_SSH_PORT "SSH port" 1 65535
-    prompt_value REMOTE_GPU_SSH_KEY "SSH private key path (- clears it; blank keeps current)" false
+    prompt_value REMOTE_GPU_HOSTS "GPU VM hostnames or IPs, comma-separated" true || return 1
+    prompt_value REMOTE_GPU_USERNAME "SSH username shared by GPU VMs" true || return 1
+    prompt_integer REMOTE_GPU_SSH_PORT "SSH port" 1 65535 || return 1
+    prompt_value REMOTE_GPU_SSH_KEY "SSH private key path (- clears it; blank keeps current)" false || return 1
     if [[ -z "$(config_get REMOTE_GPU_SSH_KEY 2>/dev/null || true)" ]]; then
-        prompt_secret REMOTE_GPU_PASSWORD "SSH password shared by GPU VMs" true
+        prompt_secret REMOTE_GPU_PASSWORD "SSH password shared by GPU VMs" true || return 1
     else
         warning "SSH key authentication selected; the password will be ignored."
     fi
-    prompt_integer REMOTE_GPU_TEMP_OFFSET "Remote GPU temperature offset (C)" 0 120
+    if [[ "${1:-manual}" == discover ]]; then
+        printf 'Discover NVIDIA GPUs over SSH on the configured hosts [y/N]? '
+        IFS= read -r choice || return 1
+        if [[ "$choice" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            inventory="$(with_setup_config setup_remote_gpu_inventory | format_gpu_inventory)" || true
+            if [[ -z "$inventory" ]]; then
+                warning "No remote GPU rows returned. Check SSH access, the key path on this host, and remote nvidia-smi."
+            fi
+        fi
+        select_inventory_devices REMOTE_GPU_DEVICES "$inventory" true || return 1
+    fi
+    prompt_integer REMOTE_GPU_TEMP_OFFSET "Remote GPU temperature offset (C)" 0 120 || return 1
     notice "Remote GPU settings saved."
 }
 
@@ -431,23 +460,271 @@ configure_safety() {
     notice "Safety and logging settings saved."
 }
 
-quick_setup() {
-    config_set OPERATION_MODE "auto"
-    configure_idrac
-    select_sources
-    if [[ "$(config_get TEMPERATURE_SOURCES)" == *esxi* ]]; then
-        configure_esxi
-    fi
-    if [[ "$(config_get TEMPERATURE_SOURCES)" == *linux_disk* ]]; then
-        configure_linux_disk
-    fi
-    if [[ "$(config_get TEMPERATURE_SOURCES)" == *remote_gpu* ]]; then
-        configure_remote_gpu
-    fi
-    header
-    notice "Quick setup is complete. Run Validate, then Diagnostics before starting auto mode."
-    pause_screen
+with_setup_config() (
+    load_config_environment
+    # shellcheck source=FanControlWithEsxiSmart.sh
+    source "$CONTROLLER_SCRIPT"
+    "$@"
+)
+
+discover_smart_devices() {
+    local scan descriptors device type type_label data model temperature power_mode time_left deadline
+
+    command -v smartctl >/dev/null && command -v jq >/dev/null && command -v timeout >/dev/null || return 1
+    scan="$(timeout 8 smartctl --scan -j 2>/dev/null)" || [[ -n "$scan" ]] || return 1
+    descriptors="$(jq -r '
+        [ .devices[]? | select(.type == "ata" or .type == "sat" or .type == "scsi" or .type == "nvme") ]
+        | unique_by(.name)[] | [.name, .type] | @tsv
+    ' <<< "$scan" 2>/dev/null)" || return 1
+    [[ -n "$descriptors" ]] || return 1
+
+    deadline=$((SECONDS + 20))
+    while IFS=$'\t' read -r device type; do
+        is_linux_device_path "$device" || continue
+        power_mode=standby
+        type_label="${type^^}"
+        if [[ "$type" == nvme ]]; then
+            power_mode=never
+            type_label=NVMe
+        fi
+        data=''
+        time_left=$((deadline - SECONDS))
+        if (( time_left > 0 )); then
+            if (( time_left > 4 )); then time_left=4; fi
+            data="$(timeout "$time_left" smartctl -d "$type" -n "$power_mode" -i -A -j "$device" 2>/dev/null)" || true
+        fi
+        model="$(jq -r '.model_name // .scsi_model_name // .device.model // empty' <<< "$data" 2>/dev/null \
+            | LC_ALL=C tr -cd '[:print:]')" || true
+        temperature="$(parse_smartctl_temperature <<< "$data")" || true
+        if [[ "$temperature" =~ ^-?[0-9]{1,3}$ ]] && (( temperature >= -20 && temperature <= 150 )); then
+            temperature+=" C"
+        else
+            temperature='N/A'
+        fi
+        printf '%s\t%s  %s  %s\n' "$device" "$type_label" "${model:-Model unavailable}" "$temperature"
+    done <<< "$descriptors"
 }
+
+format_gpu_inventory() {
+    local selector index temperature model
+    while IFS=$'\t' read -r selector index temperature model; do
+        [[ -n "$selector" ]] || continue
+        [[ "$temperature" == N/A ]] || temperature+=" C"
+        printf '%s\tGPU %s  %s  %s\n' "$selector" "$index" "$model" "$temperature"
+    done
+}
+
+setup_remote_gpu_inventory() {
+    local key_relative compose_key
+    if [[ "$REMOTE_GPU_SSH_KEY" == /run/secrets/* && ! -r "$REMOTE_GPU_SSH_KEY" ]]; then
+        key_relative="${REMOTE_GPU_SSH_KEY#/run/secrets/}"
+        compose_key="$(dirname -- "$CONFIG_FILE")/secrets/$key_relative"
+        if [[ ! -r "$compose_key" ]]; then compose_key="$ROOT_DIR/secrets/$key_relative"; fi
+        if [[ -r "$compose_key" ]]; then REMOTE_GPU_SSH_KEY="$compose_key"; fi
+    fi
+    discover_remote_gpus
+}
+
+validate_setup_selection() {
+    local device
+    local -a disk_paths
+    case "$1" in
+        LINUX_DISK_DEVICES)
+            IFS=',' read -r -a disk_paths <<< "$(normalize_csv_list "$LINUX_DISK_DEVICES")"
+            if (( ${#disk_paths[@]} == 0 )); then
+                warning "Enter at least one Linux device path."
+                return 1
+            fi
+            for device in "${disk_paths[@]}"; do
+                if ! is_linux_device_path "$device"; then
+                    warning "Linux disk paths must be under /dev, such as /dev/nvme0 or /dev/sda."
+                    return 1
+                fi
+            done
+            ;;
+        GPU_DEVICES) validate_gpu_devices GPU_DEVICES "$GPU_DEVICES" ;;
+        REMOTE_GPU_DEVICES)
+            validate_gpu_devices REMOTE_GPU_DEVICES "$REMOTE_GPU_DEVICES" "$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
+            ;;
+    esac
+}
+
+prompt_inventory_value() {
+    local key="$1" label="$2" required="$3"
+    while true; do
+        prompt_value "$key" "$label" "$required" || return 1
+        if with_setup_config validate_setup_selection "$key"; then return 0; fi
+    done
+}
+
+select_inventory_devices() {
+    local key="$1" inventory="$2" allow_all="${3:-false}"
+    local current selector description choice selected item index valid
+    local label="Device paths, comma-separated" required=true
+    local -a ids=() selections
+
+    case "$key" in
+        GPU_DEVICES) label="GPU UUIDs, comma-separated (- selects all)" ;;
+        REMOTE_GPU_DEVICES) label="Host/GPU-UUID pairs, comma-separated (- selects all)" ;;
+    esac
+    if [[ "$allow_all" == true ]]; then required=false; fi
+    if [[ -z "$inventory" ]]; then
+        prompt_inventory_value "$key" "$label" "$required"
+        return $?
+    fi
+
+    current="$(config_get "$key" 2>/dev/null || true)"
+    printf '\n  %-4s %-32s %s\n' "No." "Device" "Reading"
+    while IFS=$'\t' read -r selector description; do
+        [[ -n "$selector" ]] || continue
+        ids+=("$selector")
+        printf '  %-4s %-32s %s\n' "${#ids[@]}" "$selector" "$description"
+    done <<< "$inventory"
+
+    while true; do
+        if [[ "$allow_all" == true ]]; then
+            printf 'Numbers separated by commas, m for manual, all for all GPUs [%s]: ' "${current:-all GPUs}"
+        else
+            printf 'Numbers separated by commas or m for manual [%s]: ' "${current:-choose devices}"
+        fi
+        IFS= read -r choice || return 1
+        choice="${choice//[[:space:]]/}"
+        if [[ -z "$choice" && ( -n "$current" || "$allow_all" == true ) ]]; then
+            if with_setup_config validate_setup_selection "$key"; then return 0; fi
+            continue
+        fi
+        if [[ "${choice,,}" == m ]]; then
+            prompt_inventory_value "$key" "$label" "$required"
+            return $?
+        fi
+        if [[ "${choice,,}" == all && "$allow_all" == true ]]; then
+            config_set "$key" ""
+            return $?
+        fi
+        if [[ ! "$choice" =~ ^[0-9]{1,6}(,[0-9]{1,6})*$ ]]; then
+            warning "Select device numbers from the list."
+            continue
+        fi
+        selected=''
+        valid=true
+        IFS=',' read -r -a selections <<< "$choice"
+        for item in "${selections[@]}"; do
+            index=$((10#$item - 1))
+            if (( index < 0 || index >= ${#ids[@]} )); then
+                valid=false
+                break
+            fi
+            selector="${ids[index]}"
+            if [[ ",$selected," != *",$selector,"* ]]; then
+                selected="${selected:+$selected,}$selector"
+            fi
+        done
+        if [[ "$valid" == true ]]; then
+            config_set "$key" "$selected"
+            return $?
+        fi
+        warning "Select device numbers from the list."
+    done
+}
+
+configure_local_gpu() {
+    local inventory
+    header
+    printf '%sLocal NVIDIA GPU source%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
+    inventory="$(with_setup_config discover_local_gpus | format_gpu_inventory)" || true
+    if [[ -z "$inventory" ]]; then
+        warning "No GPUs detected. Check nvidia-smi and local GPU access or enter UUIDs below."
+    fi
+    select_inventory_devices GPU_DEVICES "$inventory" true || return 1
+    prompt_integer GPU_TEMP_OFFSET "GPU temperature offset (C)" 0 120
+}
+
+show_setup_summary() {
+    local sources="$1" value devices device required curve
+    local -a disk_paths
+
+    header
+    printf '%sReview temperature sources%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
+    if [[ ",$sources," == *,idrac,* ]]; then
+        printf '  iDRAC       IPMI temperature sensors on %s\n' "$(config_get IDRAC_IP)"
+    fi
+    if [[ ",$sources," == *,esxi,* ]]; then
+        printf '  ESXi        NVMe SMART through esxcli over SSH on %s\n' "$(config_get ESXI_HOST)"
+        printf '              %s\n' "$(config_get DRIVE_DEVICE)"
+    fi
+    if [[ ",$sources," == *,linux_disk,* ]]; then
+        devices="$(with_setup_config normalize_csv_list "$(config_get LINUX_DISK_DEVICES)")"
+        printf '  Linux disks Local smartctl SMART temperature (subtract %s C)\n' "$(config_get LINUX_DISK_TEMP_OFFSET)"
+        IFS=',' read -r -a disk_paths <<< "$devices"
+        printf '              Compose devices mappings to add\n'
+        for device in "${disk_paths[@]}"; do
+            printf '                - %s:%s\n' "$device" "$device"
+        done
+    fi
+    if [[ ",$sources," == *,gpu,* ]]; then
+        value="$(config_get GPU_DEVICES || true)"
+        printf '  NVIDIA GPU  Local nvidia-smi (subtract %s C)\n' "$(config_get GPU_TEMP_OFFSET)"
+        printf '              %s\n' "${value:-All visible GPUs}"
+        printf '              For Compose, include docker-compose.gpu.yml and enable NVIDIA Container Toolkit.\n'
+    fi
+    if [[ ",$sources," == *,remote_gpu,* ]]; then
+        value="$(config_get REMOTE_GPU_DEVICES || true)"
+        printf '  Remote GPU  nvidia-smi over SSH on %s (subtract %s C)\n' \
+            "$(config_get REMOTE_GPU_HOSTS)" "$(config_get REMOTE_GPU_TEMP_OFFSET)"
+        printf '              %s\n' "${value:-All visible GPUs on those hosts}"
+    fi
+    required="$(config_get REQUIRED_TEMPERATURE_SOURCES || true)"
+    curve="$(with_setup_config fan_curve_mode)"
+    printf '\nEach cycle discards implausible readings and subtracts the configured source offsets.\n'
+    printf 'The highest remaining temperature enters the fan curve and determines fan duty.\n'
+    printf '  Curve   %s\n' "$curve"
+    printf '  Low, medium, high, critical thresholds   %s / %s / %s / %s C\n' \
+        "$(config_get TEMP_LOW)" "$(config_get TEMP_MEDIUM)" "$(config_get TEMP_HIGH)" "$(config_get TEMP_CRITICAL)"
+    printf '  Duty from idle through critical   %s / %s / %s / %s / %s %%\n' \
+        "$(config_get FAN_SPEED_IDLE)" "$(config_get FAN_SPEED_LOW)" "$(config_get FAN_SPEED_MEDIUM)" \
+        "$(config_get FAN_SPEED_HIGH)" "$(config_get FAN_SPEED_CRITICAL)"
+    printf 'Required source groups [%s] each need at least one usable reading.\n' "${required:-none}"
+    printf 'Missing required readings or no usable readings trigger fail-safe when enabled (%s, %s%%).\n' \
+        "$(config_get FAILSAFE_ON_ERROR)" "$(config_get FAILSAFE_FAN_SPEED)"
+}
+
+quick_setup() (
+    local destination="$CONFIG_FILE" sources confirmation
+    CONFIG_FILE="$(mktemp "$destination.wizard.XXXXXX")" || return 1
+    trap 'rm -f -- "$CONFIG_FILE"' EXIT
+    cp -- "$destination" "$CONFIG_FILE" || return 1
+
+    config_set OPERATION_MODE "auto" || return 1
+    configure_idrac || return 1
+    while true; do
+        select_sources wizard || return 1
+        if with_setup_config validate_sources; then break; fi
+        pause_screen
+    done
+    sources="$(with_setup_config normalize_sources)" || return 1
+    config_set TEMPERATURE_SOURCES "$sources" || return 1
+    if [[ ",$sources," == *,esxi,* ]]; then
+        configure_esxi || return 1
+    fi
+    if [[ ",$sources," == *,linux_disk,* ]]; then
+        configure_linux_disk discover || return 1
+    fi
+    if [[ ",$sources," == *,gpu,* ]]; then
+        configure_local_gpu || return 1
+    fi
+    if [[ ",$sources," == *,remote_gpu,* ]]; then
+        configure_remote_gpu discover || return 1
+    fi
+    show_setup_summary "$sources"
+    printf '\nSave this configuration [y/N]? '
+    if IFS= read -r confirmation && [[ "$confirmation" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+        mv -f -- "$CONFIG_FILE" "$destination" || return 1
+        notice "Configuration saved. Run Validate and Diagnostics before starting auto mode."
+    else
+        notice "Setup canceled."
+    fi
+    pause_screen
+)
 
 masked_state() {
     local value="$1"
@@ -479,8 +756,10 @@ show_config() {
     printf '  %-28s %s\n' "ESXi password" "$(masked_state "$esxi_password")"
     printf '  %-28s %s\n' "Drive device" "$(config_get DRIVE_DEVICE 2>/dev/null || true)"
     printf '  %-28s %s\n' "Linux disks" "$(config_get LINUX_DISK_DEVICES 2>/dev/null || true)"
+    printf '  %-28s %s\n' "Local GPU UUIDs" "$(config_get GPU_DEVICES 2>/dev/null || true)"
     printf '  %-28s %s@%s:%s\n' "Remote GPU VMs" "$(config_get REMOTE_GPU_USERNAME 2>/dev/null || true)" "$(config_get REMOTE_GPU_HOSTS 2>/dev/null || true)" "$(config_get REMOTE_GPU_SSH_PORT 2>/dev/null || true)"
     printf '  %-28s %s\n' "Remote GPU password" "$(masked_state "$remote_gpu_password")"
+    printf '  %-28s %s\n' "Remote GPU selectors" "$(config_get REMOTE_GPU_DEVICES 2>/dev/null || true)"
     printf '  %-28s %s/%s/%s/%s C\n' "Thresholds" "$(config_get TEMP_LOW)" "$(config_get TEMP_MEDIUM)" "$(config_get TEMP_HIGH)" "$(config_get TEMP_CRITICAL)"
     printf '  %-28s %s/%s/%s/%s/%s %%\n' "Fan speeds" "$(config_get FAN_SPEED_IDLE)" "$(config_get FAN_SPEED_LOW)" "$(config_get FAN_SPEED_MEDIUM)" "$(config_get FAN_SPEED_HIGH)" "$(config_get FAN_SPEED_CRITICAL)"
     printf '  %-28s %s\n' "Fan speed interpolation" "${interpolation:-true}"
@@ -571,7 +850,7 @@ main_menu() {
         printf 'Choose [0-12]: '
         IFS= read -r choice || return 0
         case "$choice" in
-            1) quick_setup ;;
+            1) quick_setup || warning "Setup ended before saving." ;;
             2) configure_idrac; pause_screen ;;
             3) select_sources; pause_screen ;;
             4) configure_esxi; pause_screen ;;

@@ -72,10 +72,13 @@ docker compose run --rm idrac-fan-control restore
 
 With `RESTORE_AUTO_ON_EXIT=true`, a graceful stop attempts the same restore. Loss of connectivity or a forced kill can prevent it. `manual` and `once` leave the applied duty active until you restore. If temperatures are already unsafe, check the server from iDRAC or a physical console immediately. [Operations and recovery](USAGE_GUIDE.md)
 
+## Choose disks and GPUs with the setup wizard
+
+Run `make tui` and select **Quick setup wizard**. Choose your temperature sources, then pick from the SMART disks and NVIDIA GPUs the wizard can read. The review shows the selected devices, how their temperatures drive the fan curve, and which missing sources would trigger fail-safe. [Setup wizard and worked example](docs/TEMPERATURE_SOURCES.md#choose-devices-with-the-setup-wizard)
+
 ## Next steps
 
-- Add temperature inputs and choose which inputs are required. For example, with fail-safe enabled, `REQUIRED_TEMPERATURE_SOURCES=idrac` triggers the configured fail-safe if iDRAC has no usable temperature, even when another source is available. [Temperature source guide](docs/TEMPERATURE_SOURCES.md)
-- Use `make tui` to edit settings interactively. [.env.example](.env.example)
+- See [.env.example](.env.example) for all settings, including required temperature sources.
 - See [operations and upgrades](USAGE_GUIDE.md) for GPU setup, image pinning, fan curves, and routine commands. For errors and diagnostic output, see [troubleshooting](docs/TROUBLESHOOTING.md).
 - Run `make test-container` to test changes with Docker and simulated inputs. [Controller design and research](docs/DESIGN.md)
 
