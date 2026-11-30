@@ -6,9 +6,15 @@ Adjust Dell PowerEdge fan speed from a temperature curve. The controller reads i
 
 ## Try the terminal dashboard
 
-Run `make monitor-demo` in a checkout to try the animated dashboard with simulated temperatures and fan duty. The demo needs no hardware or credentials. Press `d` to change the workload, `f` to simulate a sensor failure, or `q` to quit.
+From the project directory, start the animated demo in a terminal. It runs on simulated data without iDRAC credentials.
 
-Run `make monitor` once the service is logging, or choose **Live dashboard** in `make tui`, to see the latest readings and recent trends. The live dashboard reads the cycle log. [Dashboard commands](USAGE_GUIDE.md#即時儀表板)
+~~~bash
+make monitor-demo
+~~~
+
+Press `d` to change the workload, `f` to simulate sensor loss, Space to pause or resume, and `q` to quit.
+
+Once the controller is logging, run `make monitor` or choose **Live dashboard** in `make tui`. Both open a read-only view of the control-cycle log. [Dashboard guide](docs/MONITOR.md)
 
 ## Before you start
 

@@ -14,17 +14,26 @@ tail -n 100 logs/fan_control.log
 
 ## 即時儀表板
 
-在專案目錄執行 `make monitor`，或在 `make tui` 選 **Live dashboard**，即可查看 `logs/fan_control.log`。也可用容器讀取同一份掛載日誌。
+在專案目錄執行 `make monitor`，或在 `make tui` 選 **Live dashboard**。它們預設讀取主機的 `logs/fan_control.log`。若在 `.env` 設定 `LOG_FILE`，就會使用該檔名。用包含 `monitor` 指令的映像也能讀取同一份掛載日誌。 [英文說明與本機映像建置](docs/MONITOR.md)
 
 ~~~bash
 docker compose run --rm --no-deps idrac-fan-control monitor
 ~~~
 
-畫面顯示近期溫度與風扇占空比趨勢、各來源讀值，以及正常、故障保護、資料過期或等候日誌等狀態。決策溫度是當輪用來套用曲線的讀值，風扇占空比是控制器送出的百分比。實際 RPM 可到 iDRAC Web UI 查看。儀表板只讀取日誌，離開後控制器會繼續運作。
+趨勢圖每個點代表一輪控制紀錄，最新的點在右側。`Decision temp` 是套用各來源偏移量後的最高有效溫度。`Fan duty` 是控制器記錄的占空比，實際 RPM 可在 iDRAC Web UI 查看。
 
-按空白鍵暫停或繼續畫面更新，按 `q` 離開。執行 `make monitor-demo` 可試看模擬資料。Demo 支援 `d` 切換負載及 `f` 切換感測器失聯。終端機顯示不全時，可加上 `--ascii` 使用 ASCII 字元，或設 `NO_COLOR=1` 關閉顏色。
+| 畫面狀態 | 如何判讀 |
+| --- | --- |
+| `Normal` | 最近一筆有效紀錄來自正常控制週期。 |
+| `Fail-safe` | 最近一筆紀錄使用保護轉速。到控制器日誌查看哪個溫度來源失聯或回報無效。 |
+| `Stale` | 日誌最後修改時間已超過新鮮度門檻，畫面保留最近一次的數值。 |
+| `Waiting` | 指定路徑還沒有可讀的完整週期紀錄。 |
 
-在 TrueNAS dataset 或其他自訂路徑存放週期日誌時，用 `--log` 指定檔案。加入 `--once` 可輸出單次快照。
+`HEALTHCHECK_MAX_AGE` 可調整過期門檻，單位為秒。設為 `0` 或未設定時，門檻為 `CHECK_INTERVAL × 3 + COMMAND_TIMEOUT`。 [故障排除](docs/TROUBLESHOOTING.md)
+
+空白鍵暫停或繼續畫面更新，`q` 離開。暫停與離開只影響顯示。執行 `make monitor-demo` 試玩時，可以再按 `d` 切換負載、`f` 模擬感測器失聯或恢復。互動畫面至少需要 38 欄、17 列。圖形字元顯示異常時，執行 `bash src/fan-control-tui.sh --monitor --ascii`。顏色難以辨識時，執行 `NO_COLOR=1 make monitor`。
+
+日誌若存放在 TrueNAS dataset 或自訂目錄，請用 `--log` 指定主機上的檔案。`--once` 可輸出單次快照，將輸出接到管線時也會自動改用快照。 [TrueNAS 監看指令](docs/TRUENAS.md#view-the-live-dashboard)
 
 ~~~bash
 src/fan-control-monitor.sh --log /mnt/pool/apps/idrac-fan-control/logs/fan_control.log --once
