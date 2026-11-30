@@ -10,6 +10,14 @@ This recipe uses Docker Apps on TrueNAS SCALE 24.10 and later. Enable Apps and s
 2. Copy [.env.example](../.env.example) to `.env` in the dataset. Set the file permissions to `600` and restrict dataset access to NAS administrators. Fill in the iDRAC address, username and password. Start with `TEMPERATURE_SOURCES=idrac`, `OPERATION_MODE=auto`, `DRY_RUN=false`, and `RESTORE_AUTO_ON_EXIT=true`.
 3. Create `logs` and `secrets` directories in the dataset. Save the [TrueNAS Compose recipe](../deploy/truenas.compose.yml) in the dataset as `compose.yml`. Update all three absolute paths in that file. Keep credentials in `.env` so the YAML can be edited and shared separately.
 
+To select disks or NVIDIA GPUs interactively, run the wizard from a project checkout on the TrueNAS host. Pass the dataset's `.env` path and select **Quick setup wizard**.
+
+~~~bash
+bash src/fan-control-tui.sh --config /mnt/tank/apps/idrac-fan-control/.env
+~~~
+
+Add the selected devices to the saved YAML before running diagnostics. Local discovery sees the devices available to the shell where the wizard runs. GPU passthrough to Linux VMs can use the remote GPU source over SSH. [Source selection and fan curve](TEMPERATURE_SOURCES.md#choose-devices-with-the-setup-wizard)
+
 ## Check the hardware from TrueNAS
 
 In the TrueNAS Shell or an administrator SSH session, run the one-shot commands against the saved recipe. Use `sudo` if the account needs it to access Docker.

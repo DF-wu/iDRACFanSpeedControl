@@ -253,6 +253,81 @@ test_remote_gpu_source_collects_multiple_hosts() {
     assert_contains $'remote_gpu\tgpu-vm-2/gpu1\t70' "$output" "collects every configured remote GPU VM"
 }
 
+test_local_gpu_selection_excludes_unselected_temperatures() (
+    local chosen='GPU-11111111-1111-1111-1111-111111111111'
+    local other='GPU-22222222-2222-2222-2222-222222222222'
+    local decision selected_missing=false
+    TEMPERATURE_SOURCES=gpu
+    WITH_GPU_TEMP=false REQUIRED_TEMPERATURE_SOURCES=gpu GPU_TEMP_OFFSET=15
+    GPU_DEVICES="$chosen"
+    timeout() { shift; "$@"; }
+    nvidia-smi() {
+        case "$1" in
+            --query-gpu=index,uuid,temperature.gpu,name)
+                if [[ "$selected_missing" == false ]]; then printf '2, %s, 71, GPU Model, edition\n' "$chosen"; fi
+                printf '0, %s, 99, Hot GPU\n' "$other"
+                ;;
+            --query-gpu=index,temperature.gpu)
+                printf '2, 71\n0, 99\n'
+                ;;
+            *) return 1 ;;
+        esac
+    }
+
+    assert_eq "$chosen"$'\t2\t71\tGPU Model, edition\n'"$other"$'\t0\t99\tHot GPU' \
+        "$(discover_local_gpus)" "lists NVIDIA UUID, index, raw temperature, and model"
+    decision="$(get_decision_temperature)"
+    assert_contains $'56\t' "$decision" "bases the decision on the chosen GPU and configured offset"
+    assert_contains "gpu:gpu2=71C" "$decision" "retains the existing GPU index in reading labels"
+    selected_missing=true
+    if get_decision_temperature >/dev/null 2>&1; then
+        fail "an unselected local GPU must not replace a missing selected GPU"
+    fi
+    pass
+    GPU_DEVICES=""
+    assert_eq $'gpu\tgpu2\t71\ngpu\tgpu0\t99' "$(get_gpu_temperatures)" "an empty selection retains the existing all-GPU result"
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_remote_gpu_selection_uses_host_and_uuid() (
+    local chosen='GPU-11111111-1111-1111-1111-111111111111'
+    local other='GPU-22222222-2222-2222-2222-222222222222'
+    local trace output
+    trace="$(mktemp)"
+    trap 'rm -f -- "$trace"' EXIT
+    REMOTE_GPU_HOSTS=gpu-vm-1,gpu-vm-2
+    REMOTE_GPU_DEVICES="gpu-vm-2/$chosen"
+    REMOTE_GPU_SSH_KEY=""
+    run_ssh_command() {
+        assert_contains '--query-gpu=index,uuid,temperature.gpu,name' "$7" "inventory uses a read-only NVIDIA query"
+        printf '%s\n' "$2" >> "$trace"
+        if [[ "$2" == gpu-vm-2 ]]; then
+            printf '3, %s, 68, Selected GPU\n' "$chosen"
+            printf '1, %s, [N/A], Offline GPU\n' "$other"
+        else
+            printf '0, %s, 98, Unselected host GPU\n' "$chosen"
+        fi
+    }
+
+    output="$(discover_remote_gpus)"
+    assert_contains "gpu-vm-1/$chosen"$'\t0\t98\tUnselected host GPU' "$output" "discovery shows GPUs from all configured hosts"
+    assert_contains "gpu-vm-2/$other"$'\t1\tN/A\tOffline GPU' "$output" "discovery shows unavailable temperature explicitly"
+    : > "$trace"
+    assert_eq $'remote_gpu\tgpu-vm-2/gpu3\t68' "$(get_remote_gpu_temperatures)" "remote source obeys both host and GPU UUID"
+    assert_eq gpu-vm-2 "$(cat "$trace")" "queries only selected hosts during control"
+
+    REMOTE_GPU_DEVICES="gpu-vm-2/$other"
+    if get_remote_gpu_temperatures >/dev/null 2>&1; then fail "an unavailable selected remote temperature must fail collection"; fi
+    pass
+    REMOTE_GPU_DEVICES="unknown-host/$chosen"
+    if temperature_source_remote_gpu_validate >/dev/null 2>&1; then fail "unknown GPU host must fail validation"; fi
+    pass
+    GPU_DEVICES='0'
+    if temperature_source_gpu_validate >/dev/null 2>&1; then fail "numeric GPU index must fail UUID validation"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_source_specific_adjustment_is_dispatched_through_interface() {
     local decision
 
@@ -808,6 +883,8 @@ test_diagnose_interpolation_modes() (
 )
 
 run_isolated_test test_required_source_failure_and_recovery
+run_isolated_test test_local_gpu_selection_excludes_unselected_temperatures
+run_isolated_test test_remote_gpu_selection_uses_host_and_uuid
 run_isolated_test test_ipmi_password_stays_out_of_arguments
 run_isolated_test test_ambiguous_ipmi_writes_reset_applied_speed
 run_isolated_test test_diagnose_rejects_bad_source_without_refreshing_log

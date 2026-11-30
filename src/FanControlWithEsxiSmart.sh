@@ -27,6 +27,7 @@ PROGRAM_NAME="$(basename "$0")"
 : "${LINUX_DISK_NOCHECK:=never}"
 
 : "${REMOTE_GPU_HOSTS:=}"
+: "${REMOTE_GPU_DEVICES:=}"
 : "${REMOTE_GPU_USERNAME:=root}"
 : "${REMOTE_GPU_PASSWORD:=}"
 : "${REMOTE_GPU_SSH_KEY:=}"
@@ -37,6 +38,7 @@ PROGRAM_NAME="$(basename "$0")"
 : "${TEMPERATURE_SOURCES:=esxi}"
 : "${REQUIRED_TEMPERATURE_SOURCES:=}"
 : "${WITH_GPU_TEMP:=false}"
+: "${GPU_DEVICES:=}"
 : "${GPU_TEMP_OFFSET:=15}"
 : "${CHECK_INTERVAL:=60}"
 : "${COMMAND_TIMEOUT:=20}"
@@ -69,6 +71,7 @@ PROGRAM_NAME="$(basename "$0")"
 
 readonly TEMPERATURE_SOURCE_INTERFACE_VERSION=1
 readonly TEMPERATURE_SOURCE_IDS="esxi idrac gpu linux_disk remote_gpu"
+readonly NVIDIA_GPU_INVENTORY_QUERY=index,uuid,temperature.gpu,name
 
 LAST_LEVEL=""
 LAST_SPEED=""
@@ -540,7 +543,7 @@ run_ssh_command() {
         ssh_command+=(-i "$key" -o BatchMode=yes)
     fi
 
-    ssh_command+=("${username}@${host}" "$remote_command")
+    ssh_command+=(-- "${username}@${host}" "$remote_command")
     log "DEBUG" "Running ${context} SSH query against ${host}:${port} as ${username}"
 
     if [[ -n "$password" && -z "$key" ]]; then
@@ -637,6 +640,12 @@ get_idrac_temperatures() {
 get_gpu_temperatures() {
     local output
 
+    if [[ -n "$GPU_DEVICES" ]]; then
+        output="$(discover_local_gpus)" || return 1
+        select_gpu_temperatures gpu "$(normalize_csv_list "$GPU_DEVICES")" <<< "$output"
+        return
+    fi
+
     command -v nvidia-smi >/dev/null 2>&1 || return 1
 
     if ! output="$(timeout "$COMMAND_TIMEOUT" nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits)"; then
@@ -664,6 +673,66 @@ parse_nvidia_smi_temperatures() {
     done
 
     return "$found"
+}
+
+is_nvidia_gpu_uuid() {
+    [[ "$1" =~ ^GPU-[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+}
+
+parse_nvidia_smi_inventory() {
+    local prefix="$1"
+    local index uuid temp name
+    local found=1
+
+    # The model is the last field and may contain commas.
+    while IFS=',' read -r index uuid temp name; do
+        index="$(trim "$index")"
+        uuid="$(trim "$uuid")"
+        temp="$(trim "$temp")"
+        [[ "$index" =~ ^[0-9]+$ ]] && is_nvidia_gpu_uuid "$uuid" || continue
+        if ! is_integer "$temp"; then temp="N/A"; fi
+        name="$(printf '%s' "$name" | LC_ALL=C tr -cd '\40-\176')"
+        name="$(trim "$name")"
+        printf '%s%s\t%s\t%s\t%s\n' "$prefix" "$uuid" "$index" "$temp" "${name:-NVIDIA GPU}"
+        found=0
+    done
+
+    return "$found"
+}
+
+discover_local_gpus() {
+    local output
+
+    command -v nvidia-smi >/dev/null 2>&1 || return 1
+    output="$(timeout "$COMMAND_TIMEOUT" nvidia-smi --query-gpu="$NVIDIA_GPU_INVENTORY_QUERY" \
+        --format=csv,noheader,nounits </dev/null)" || return 1
+    parse_nvidia_smi_inventory "" <<< "$output"
+}
+
+select_gpu_temperatures() {
+    local source="$1"
+    local selection="$2"
+    local selector index temp name prefix
+    local readable=""
+    local -a devices
+
+    while IFS=$'\t' read -r selector index temp name; do
+        if ! source_enabled_in_list "${selector,,}" "${selection,,}" || ! is_integer "$temp"; then
+            continue
+        fi
+        prefix=""
+        if [[ "$source" == remote_gpu ]]; then prefix="${selector%/*}/"; fi
+        printf '%s\t%sgpu%s\t%s\n' "$source" "$prefix" "$index" "$temp"
+        readable="${readable:+${readable},}${selector,,}"
+    done
+
+    IFS=',' read -r -a devices <<< "$selection"
+    for selector in "${devices[@]}"; do
+        if ! source_enabled_in_list "${selector,,}" "$readable"; then
+            log "WARN" "No temperature available for selected ${source} device ${selector}"
+        fi
+    done
+    [[ -n "$readable" ]]
 }
 
 parse_smartctl_temperature() {
@@ -725,6 +794,15 @@ get_remote_gpu_temperatures() {
     local -a host_list
     local remote_command='nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits'
 
+    if [[ -n "$REMOTE_GPU_DEVICES" ]]; then
+        local selection
+        selection="$(normalize_csv_list "$REMOTE_GPU_DEVICES")"
+        [[ -n "$selection" ]] || return 1
+        output="$(read_remote_gpu_inventory "$selection")" || return 1
+        select_gpu_temperatures remote_gpu "$selection" <<< "$output"
+        return
+    fi
+
     hosts="$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
     IFS=',' read -r -a host_list <<< "$hosts"
     for host in "${host_list[@]}"; do
@@ -738,6 +816,37 @@ get_remote_gpu_temperatures() {
     done
 
     return "$found"
+}
+
+read_remote_gpu_inventory() {
+    local selection="${1:-}"
+    local host output
+    local found=1
+    local -a hosts
+    local remote_command="nvidia-smi --query-gpu=${NVIDIA_GPU_INVENTORY_QUERY} --format=csv,noheader,nounits"
+
+    IFS=',' read -r -a hosts <<< "$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
+    for host in "${hosts[@]}"; do
+        if [[ -n "$selection" && ",$selection," != *",$host/"* ]]; then
+            continue
+        fi
+        if output="$(run_ssh_command "remote GPU inventory" "$host" "$REMOTE_GPU_USERNAME" \
+            "$REMOTE_GPU_PASSWORD" "$REMOTE_GPU_SSH_KEY" "$REMOTE_GPU_SSH_PORT" "$remote_command" </dev/null)" \
+            && parse_nvidia_smi_inventory "${host}/" <<< "$output"; then
+            found=0
+        else
+            log "WARN" "Remote NVIDIA inventory query failed for ${host}"
+        fi
+    done
+    return "$found"
+}
+
+discover_remote_gpus() {
+    validate_integer_range "REMOTE_GPU_SSH_PORT" "$REMOTE_GPU_SSH_PORT" 1 65535 \
+        && validate_integer_range "SSH_CONNECT_TIMEOUT" "$SSH_CONNECT_TIMEOUT" 1 300 \
+        && validate_integer_range "COMMAND_TIMEOUT" "$COMMAND_TIMEOUT" 1 300 \
+        && validate_remote_gpu_connection \
+        && read_remote_gpu_inventory
 }
 
 apply_temperature_offset() {
@@ -787,6 +896,7 @@ temperature_source_gpu_validate() {
     if ! is_true "$DRY_RUN" && ! command -v nvidia-smi >/dev/null 2>&1; then
         log "WARN" "GPU source is enabled but nvidia-smi is unavailable"
     fi
+    validate_gpu_devices GPU_DEVICES "$GPU_DEVICES"
 }
 temperature_source_gpu_collect() { get_gpu_temperatures; }
 temperature_source_gpu_adjust() { apply_temperature_offset "$1" "$GPU_TEMP_OFFSET"; }
@@ -839,7 +949,35 @@ temperature_source_linux_disk_validate() {
 temperature_source_linux_disk_collect() { get_linux_disk_temperatures; }
 temperature_source_linux_disk_adjust() { apply_temperature_offset "$1" "$LINUX_DISK_TEMP_OFFSET"; }
 
-temperature_source_remote_gpu_validate() {
+validate_gpu_devices() {
+    local key="$1" value="$2" hosts="${3:-}"
+    local selection device uuid
+    local -a devices
+
+    [[ -n "$value" ]] || return 0
+    selection="$(normalize_csv_list "$value")"
+    if [[ -z "$selection" ]]; then
+        log "ERROR" "${key} must list GPU UUIDs or be empty"
+        return 1
+    fi
+    IFS=',' read -r -a devices <<< "$selection"
+    for device in "${devices[@]}"; do
+        uuid="$device"
+        if [[ "$key" == REMOTE_GPU_DEVICES ]]; then
+            if [[ "$device" != */* ]] || ! source_enabled_in_list "${device%/*}" "$hosts"; then
+                log "ERROR" "REMOTE_GPU_DEVICES entries must use host/GPU-UUID with a host from REMOTE_GPU_HOSTS"
+                return 1
+            fi
+            uuid="${device##*/}"
+        fi
+        if ! is_nvidia_gpu_uuid "$uuid"; then
+            log "ERROR" "${key} requires NVIDIA GPU UUIDs"
+            return 1
+        fi
+    done
+}
+
+validate_remote_gpu_connection() {
     local hosts
     local host
     local error=0
@@ -880,6 +1018,12 @@ temperature_source_remote_gpu_validate() {
     fi
     return "$error"
 }
+
+temperature_source_remote_gpu_validate() {
+    validate_remote_gpu_connection \
+        && validate_gpu_devices REMOTE_GPU_DEVICES "$REMOTE_GPU_DEVICES" "$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
+}
+
 temperature_source_remote_gpu_collect() { get_remote_gpu_temperatures; }
 temperature_source_remote_gpu_adjust() { apply_temperature_offset "$1" "$REMOTE_GPU_TEMP_OFFSET"; }
 
@@ -1299,6 +1443,8 @@ print_effective_config() {
     config_row "Remote GPU targets" "${REMOTE_GPU_USERNAME}@${REMOTE_GPU_HOSTS:-not set}:${REMOTE_GPU_SSH_PORT}"
     config_row "Remote GPU authentication" "$remote_gpu_auth"
     config_row "Remote GPU password" "$(credential_state "$REMOTE_GPU_PASSWORD")"
+    config_row "Local GPU devices" "${GPU_DEVICES:-all visible GPUs}"
+    config_row "Remote GPU devices" "${REMOTE_GPU_DEVICES:-all GPUs on configured hosts}"
     config_row "GPU offsets" "local=${GPU_TEMP_OFFSET} C, remote=${REMOTE_GPU_TEMP_OFFSET} C"
     config_row "Fan thresholds" "${TEMP_LOW}/${TEMP_MEDIUM}/${TEMP_HIGH}/${TEMP_CRITICAL} C"
     config_row "Fan speeds" "${FAN_SPEED_IDLE}/${FAN_SPEED_LOW}/${FAN_SPEED_MEDIUM}/${FAN_SPEED_HIGH}/${FAN_SPEED_CRITICAL}%"

@@ -83,6 +83,14 @@ docker compose up -d
 
 TUI 會寫入 `.env` 並將權限設為 `600`。如需覆寫檔案位置，執行 `src/fan-control-tui.sh --config /path/to/staging.env`。將 SSH 私鑰放進唯讀掛載的 `./secrets/`，在設定檔使用容器內的 `/run/secrets/<檔名>`。請勿分享 `.env`、私鑰或未遮罩的管理位址。參數及其用途列在 [.env.example](.env.example)。
 
+### 用設定精靈選擇溫度來源
+
+1. 在要讀取磁碟或本機 GPU 的 Linux 主機上執行 `make tui`，選 **Quick setup wizard**。輸入 iDRAC 連線資料，再選感測器來源。可將磁碟、GPU 與 iDRAC 讀值一起納入控制。
+2. Linux 磁碟由 `smartctl` 列舉。本機 NVIDIA GPU 由 `nvidia-smi` 列舉。遠端 GPU 可在填入主機及 SSH 資料後，選擇透過 SSH 查詢。以逗號分隔編號選擇多個裝置。掃描未找到裝置時，可以手動輸入路徑或 GPU UUID。
+3. 設定偏移量與必要來源。在儲存前核對裝置與曲線。若使用 Docker，將選定的磁碟逐一加到 Compose 的 `devices`。選本機 GPU 時加入 GPU Compose 覆寫。完成後先執行 `validate` 和 `diagnose`，再依 README 的步驟啟動。
+
+例如 iDRAC 回報 64°C、磁碟回報 55°C、本機 GPU 回報 88°C。若磁碟偏移量為 0°C、GPU 偏移量為 15°C，控制器會用 `max(64, 55, 88 − 15) = 73°C`。使用預設線性曲線時，73°C 位於 70°C 的 40% 和 75°C 的 50% 之間，因此命令風扇以 **46%** 占空比運作。 [來源設定、裝置存取與保護規則](docs/TEMPERATURE_SOURCES.md#choose-devices-with-the-setup-wizard)
+
 ### 決定哪些溫度來源必須可用
 
 `TEMPERATURE_SOURCES` 支援 `idrac`、`esxi`、`linux_disk`、`gpu`、`remote_gpu`。如果磁碟和 iDRAC 溫度都要納入控制，可以設定：
