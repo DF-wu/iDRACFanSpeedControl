@@ -23,10 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY src/FanControlWithEsxiSmart.sh /usr/local/bin/fan-control.sh
+COPY src/fan-control-monitor.sh /usr/local/bin/fan-control-monitor.sh
 
 RUN chmod +x /usr/local/bin/fan-control.sh \
     && bash -n /usr/local/bin/fan-control.sh \
     && /usr/local/bin/fan-control.sh help >/dev/null \
+    && /usr/local/bin/fan-control.sh monitor --help >/dev/null \
     && mkdir -p /var/log/fan-control
 
 WORKDIR /var/log/fan-control

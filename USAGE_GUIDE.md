@@ -12,6 +12,24 @@ tail -n 100 logs/fan_control.log
 
 `fan_control.log` 記錄控制週期的狀態、決策溫度、速度和感測來源。Compose 的健康檢查根據紀錄的新鮮程度判斷控制迴圈是否持續運作。遇到 `unhealthy` 時，先比對容器日誌與唯讀診斷輸出。 [故障排除](docs/TROUBLESHOOTING.md)
 
+## 即時儀表板
+
+在專案目錄執行 `make monitor`，或在 `make tui` 選 **Live dashboard**，即可查看 `logs/fan_control.log`。也可用容器讀取同一份掛載日誌。
+
+~~~bash
+docker compose run --rm --no-deps idrac-fan-control monitor
+~~~
+
+畫面顯示近期溫度與風扇占空比趨勢、各來源讀值，以及正常、故障保護、資料過期或等候日誌等狀態。決策溫度是當輪用來套用曲線的讀值，風扇占空比是控制器送出的百分比。實際 RPM 可到 iDRAC Web UI 查看。儀表板只讀取日誌，離開後控制器會繼續運作。
+
+按空白鍵暫停或繼續畫面更新，按 `q` 離開。執行 `make monitor-demo` 可試看模擬資料。Demo 支援 `d` 切換負載及 `f` 切換感測器失聯。終端機顯示不全時，可加上 `--ascii` 使用 ASCII 字元，或設 `NO_COLOR=1` 關閉顏色。
+
+在 TrueNAS dataset 或其他自訂路徑存放週期日誌時，用 `--log` 指定檔案。加入 `--once` 可輸出單次快照。
+
+~~~bash
+src/fan-control-monitor.sh --log /mnt/pool/apps/idrac-fan-control/logs/fan_control.log --once
+~~~
+
 ## 運作模式與指令
 
 在專案目錄執行 `docker compose run --rm idrac-fan-control <指令>`。在已安裝 Bash、GNU coreutils、ipmitool 和所選來源依賴的 Linux 主機上，也可以用 `src/FanControlWithEsxiSmart.sh <指令>`，並從程序環境提供設定。腳本本身不會載入 Compose 的 `.env`。
@@ -22,6 +40,7 @@ tail -n 100 logs/fan_control.log
 | `validate` | 驗證設定格式、佔位值與選用的依賴 |
 | `diagnose` | 唯讀檢查 iDRAC、各來源與預計套用的轉速 |
 | `status` | 讀取 iDRAC 機箱與溫度感測器 |
+| `monitor` | 從掛載的週期日誌顯示唯讀儀表板 |
 | `once` | 執行一次溫度決策並寫入風扇速度 |
 | `manual 100` | 設定指定百分比，範圍 1–100。沒有參數時可用 `MANUAL_FAN_SPEED` |
 | `restore` | 將風扇交回 Dell 自動控制 |

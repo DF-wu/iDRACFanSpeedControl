@@ -110,6 +110,22 @@ test_required_sources_round_trip() {
     assert_eq '' "$(config_get REQUIRED_TEMPERATURE_SOURCES)" "clears the previous requirement"
 }
 
+test_monitor_uses_configured_cycle_log() {
+    local actual
+    local MONITOR_SCRIPT="$TMP_DIR/mock-monitor"
+    cat > "$MONITOR_SCRIPT" <<'MOCK'
+printf '%s\n' "$CHECK_INTERVAL" "$COMMAND_TIMEOUT" "$HEALTHCHECK_MAX_AGE" "$@"
+MOCK
+    config_set CHECK_INTERVAL 12
+    config_set COMMAND_TIMEOUT 8
+    config_set HEALTHCHECK_MAX_AGE 36
+    config_set LOG_FILE 'cycle history.log'
+    actual="$(run_live_monitor --once)"
+    assert_eq "$(
+        printf '%s\n' 12 8 36 --log "$ROOT_DIR/logs/cycle history.log" --once
+    )" "$actual" "opens the Compose log and passes the controller freshness settings"
+}
+
 test_interpolation_round_trip() {
     assert_eq true "$(config_get FAN_SPEED_INTERPOLATION)" "new configurations enable interpolation"
     configure_curve <<< $'no\n\n\n\n\n\n\n\n\n' >/dev/null
@@ -146,5 +162,6 @@ test_sensitive_values_are_only_summarized
 test_load_config_environment_is_allowlisted
 test_new_source_configuration_round_trips
 test_required_sources_round_trip
+test_monitor_uses_configured_cycle_log
 
 printf 'ok - %s assertions passed\n' "$PASS_COUNT"

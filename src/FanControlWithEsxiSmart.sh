@@ -83,6 +83,7 @@ Usage:
   ${PROGRAM_NAME} manual [speed]       Set a manual fan speed percentage
   ${PROGRAM_NAME} restore              Return iDRAC to automatic fan control
   ${PROGRAM_NAME} status               Print iDRAC chassis and temperature status
+  ${PROGRAM_NAME} monitor [options]    View the control-cycle dashboard
   ${PROGRAM_NAME} validate             Validate local configuration
   ${PROGRAM_NAME} config               Print the effective configuration (secrets redacted)
   ${PROGRAM_NAME} diagnose             Probe every configured dependency without changing fans
@@ -1463,6 +1464,9 @@ main() {
         help|-h|--help)
             usage
             return 0
+            ;;
+        monitor)
+            exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-monitor.sh" "${@:2}"
             ;;
         config)
             print_effective_config

@@ -1,11 +1,13 @@
-.PHONY: test test-container validate validate-example tui docker-build
+.PHONY: test test-container validate validate-example tui monitor monitor-demo docker-build
 
 LOCAL_IMAGE ?= idrac-fan-control:local
 TEST_COMMANDS = bash -n src/FanControlWithEsxiSmart.sh && \
 	bash -n src/setIdracFanSpeed.sh && \
 	bash -n src/fan-control-tui.sh && \
+	bash -n src/fan-control-monitor.sh && \
 	bash tests/fan-control.test.sh && \
-	bash tests/tui.test.sh
+	bash tests/tui.test.sh && \
+	bash tests/monitor.test.sh
 
 test:
 	$(TEST_COMMANDS)
@@ -16,6 +18,7 @@ test-container: docker-build
 	docker run --rm --network none \
 		-e DRY_RUN=true -e IDRAC_IP=10.0.0.10 -e IDRAC_PASSWORD=test \
 		"$(LOCAL_IMAGE)" manual 35
+	docker run --rm --network none "$(LOCAL_IMAGE)" monitor --demo --once
 	bash tests/docker-stop.test.sh "$(LOCAL_IMAGE)"
 
 validate:
@@ -32,6 +35,12 @@ validate-example:
 
 tui:
 	src/fan-control-tui.sh
+
+monitor:
+	@src/fan-control-tui.sh --monitor
+
+monitor-demo:
+	@src/fan-control-monitor.sh --demo
 
 docker-build:
 	docker build -t "$(LOCAL_IMAGE)" .

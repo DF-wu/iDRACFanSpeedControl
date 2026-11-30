@@ -7,6 +7,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TEMPLATE_FILE="${ROOT_DIR}/.env.example"
 CONFIG_FILE="${FAN_CONTROL_CONFIG:-${ROOT_DIR}/.env}"
 CONTROLLER_SCRIPT="${SCRIPT_DIR}/FanControlWithEsxiSmart.sh"
+MONITOR_SCRIPT="${SCRIPT_DIR}/fan-control-monitor.sh"
 
 CONFIG_KEYS=(
     IDRAC_IP IDRAC_ID IDRAC_PASSWORD IPMI_INTERFACE IPMI_TIMEOUT IPMI_RETRIES
@@ -45,10 +46,11 @@ usage() {
 iDRAC Fan Control configuration TUI
 
 Usage:
-  $(basename "$0") [--config PATH]
+  $(basename "$0") [--config PATH] [--monitor [options]]
 
 Options:
   --config PATH   Edit a specific env file (default: ${CONFIG_FILE})
+  --monitor      Open the read-only cycle dashboard
   -h, --help      Show this help
 EOF
 }
@@ -534,6 +536,20 @@ run_and_pause() {
     pause_screen
 }
 
+run_live_monitor() {
+    local log_file interval command_timeout max_age
+
+    log_file="$(config_get LOG_FILE || true)"
+    interval="$(config_get CHECK_INTERVAL || true)"
+    command_timeout="$(config_get COMMAND_TIMEOUT || true)"
+    max_age="$(config_get HEALTHCHECK_MAX_AGE || true)"
+
+    CHECK_INTERVAL="${interval:-${CHECK_INTERVAL:-60}}" \
+        COMMAND_TIMEOUT="${command_timeout:-${COMMAND_TIMEOUT:-20}}" \
+        HEALTHCHECK_MAX_AGE="${max_age:-${HEALTHCHECK_MAX_AGE:-0}}" \
+        bash "$MONITOR_SCRIPT" --log "${ROOT_DIR}/logs/${log_file:-fan_control.log}" "$@"
+}
+
 main_menu() {
     local choice
 
@@ -550,8 +566,9 @@ main_menu() {
         printf '  9) Review redacted configuration\n'
         printf ' 10) Validate configuration\n'
         printf ' 11) Run read-only diagnostics\n'
+        printf ' 12) Live dashboard\n'
         printf '  0) Save and exit\n\n'
-        printf 'Choose [0-11]: '
+        printf 'Choose [0-12]: '
         IFS= read -r choice || return 0
         case "$choice" in
             1) quick_setup ;;
@@ -565,6 +582,7 @@ main_menu() {
             9) show_config ;;
             10) run_and_pause validate ;;
             11) run_and_pause diagnose ;;
+            12) run_live_monitor || pause_screen ;;
             0)
                 header
                 notice "Saved ${CONFIG_FILE} with mode 600."
@@ -572,7 +590,7 @@ main_menu() {
                 printf 'See README for the supervised fan test and startup steps.\n'
                 return 0
                 ;;
-            *) warning "Choose a number from 0 to 11."; pause_screen ;;
+            *) warning "Choose a number from 0 to 12."; pause_screen ;;
         esac
     done
 }
@@ -584,6 +602,11 @@ main() {
                 [[ $# -ge 2 ]] || { printf '%s\n' '--config requires a path' >&2; return 2; }
                 CONFIG_FILE="$2"
                 shift 2
+                ;;
+            --monitor)
+                shift
+                run_live_monitor "$@"
+                return $?
                 ;;
             -h|--help)
                 usage
