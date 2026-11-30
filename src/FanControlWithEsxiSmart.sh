@@ -6,6 +6,23 @@ PATH="/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:${PATH}"
 
 PROGRAM_NAME="$(basename "$0")"
 
+if [[ "${BASH_SOURCE[0]}" == "$0" && -n "${FAN_CONTROL_CONFIG:-}" ]]; then
+    case "${1:-}" in
+        setup|help|-h|--help) ;;
+        *)
+            if [[ -e "$FAN_CONTROL_CONFIG" || -L "$FAN_CONTROL_CONFIG" ]]; then
+                if [[ ! -f "$FAN_CONTROL_CONFIG" || ! -r "$FAN_CONTROL_CONFIG" ]]; then
+                    printf 'Configuration must be a readable file: %s\n' "$FAN_CONTROL_CONFIG" >&2
+                    exit 1
+                fi
+                # shellcheck source=fan-control-config.sh
+                source "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-config.sh"
+                CONFIG_FILE="$FAN_CONTROL_CONFIG" load_config_environment environment
+            fi
+            ;;
+    esac
+fi
+
 : "${IDRAC_IP:=}"
 : "${IDRAC_ID:=root}"
 : "${IDRAC_PASSWORD:=}"
@@ -86,6 +103,7 @@ Usage:
   ${PROGRAM_NAME} manual [speed]       Set a manual fan speed percentage
   ${PROGRAM_NAME} restore              Return iDRAC to automatic fan control
   ${PROGRAM_NAME} status               Print iDRAC chassis and temperature status
+  ${PROGRAM_NAME} setup [options]      Configure temperature sources and fan control
   ${PROGRAM_NAME} monitor [options]    View the control-cycle dashboard
   ${PROGRAM_NAME} validate             Validate local configuration
   ${PROGRAM_NAME} config               Print the effective configuration (secrets redacted)
@@ -1611,8 +1629,14 @@ main() {
             usage
             return 0
             ;;
+        setup)
+            FAN_CONTROL_TUI_LOCAL=1 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-tui.sh" "${@:2}"
+            ;;
         monitor)
-            exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-monitor.sh" "${@:2}"
+            LOG_DIR="$LOG_DIR" LOG_FILE="$LOG_FILE" \
+                CHECK_INTERVAL="$CHECK_INTERVAL" COMMAND_TIMEOUT="$COMMAND_TIMEOUT" \
+                HEALTHCHECK_MAX_AGE="$HEALTHCHECK_MAX_AGE" \
+                exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-monitor.sh" "${@:2}"
             ;;
         config)
             print_effective_config

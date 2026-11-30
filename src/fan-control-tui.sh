@@ -9,21 +9,8 @@ CONFIG_FILE="${FAN_CONTROL_CONFIG:-${ROOT_DIR}/.env}"
 CONTROLLER_SCRIPT="${SCRIPT_DIR}/FanControlWithEsxiSmart.sh"
 MONITOR_SCRIPT="${SCRIPT_DIR}/fan-control-monitor.sh"
 
-CONFIG_KEYS=(
-    IDRAC_IP IDRAC_ID IDRAC_PASSWORD IPMI_INTERFACE IPMI_TIMEOUT IPMI_RETRIES
-    OPERATION_MODE CHECK_INTERVAL COMMAND_TIMEOUT DRY_RUN RESTORE_AUTO_ON_EXIT
-    TEMPERATURE_SOURCES REQUIRED_TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET GPU_DEVICES
-    IDRAC_SENSOR_INCLUDE_REGEX IDRAC_SENSOR_EXCLUDE_REGEX
-    ESXI_HOST ESXI_USERNAME ESXI_PASSWORD ESXI_SSH_KEY ESXI_SSH_PORT
-    SSH_CONNECT_TIMEOUT SSH_STRICT_HOST_KEY_CHECKING DRIVE_DEVICE
-    LINUX_DISK_DEVICES LINUX_DISK_TEMP_OFFSET LINUX_DISK_NOCHECK
-    REMOTE_GPU_HOSTS REMOTE_GPU_USERNAME REMOTE_GPU_PASSWORD REMOTE_GPU_SSH_KEY
-    REMOTE_GPU_SSH_PORT REMOTE_GPU_TEMP_OFFSET REMOTE_GPU_DEVICES
-    TEMP_LOW TEMP_MEDIUM TEMP_HIGH TEMP_CRITICAL
-    FAN_SPEED_IDLE FAN_SPEED_LOW FAN_SPEED_MEDIUM FAN_SPEED_HIGH FAN_SPEED_CRITICAL
-    FAN_SPEED_INTERPOLATION HYSTERESIS FAILSAFE_ON_ERROR FAILSAFE_FAN_SPEED MANUAL_FAN_SPEED
-    LOG_DIR LOG_FILE LOG_LEVEL HEALTHCHECK_MAX_AGE
-)
+# shellcheck source=fan-control-config.sh
+source "${SCRIPT_DIR}/fan-control-config.sh"
 
 if [[ -t 1 && "${NO_COLOR:-}" != "1" ]]; then
     COLOR_BLUE=$'\033[1;34m'
@@ -55,30 +42,6 @@ Options:
 EOF
 }
 
-is_supported_key() {
-    local wanted="$1"
-    local key
-
-    for key in "${CONFIG_KEYS[@]}"; do
-        [[ "$key" == "$wanted" ]] && return 0
-    done
-    return 1
-}
-
-decode_env_value() {
-    local value="${1:-}"
-
-    if (( ${#value} >= 2 )) && [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
-        value="${value:1:${#value}-2}"
-        value="${value//\\\'/\'}"
-    elif (( ${#value} >= 2 )) && [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]]; then
-        value="${value:1:${#value}-2}"
-        value="${value//\\\"/\"}"
-    fi
-
-    printf '%s' "$value"
-}
-
 encode_env_value() {
     local value="${1:-}"
 
@@ -90,24 +53,6 @@ encode_env_value() {
         value="${value//\'/\\\'}"
         printf "'%s'" "$value"
     fi
-}
-
-config_get() {
-    local key="$1"
-    local line
-    local raw
-
-    is_supported_key "$key" || return 2
-    [[ -r "$CONFIG_FILE" ]] || return 1
-
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        if [[ "$line" == "${key}="* ]]; then
-            raw="${line#*=}"
-            decode_env_value "$raw"
-            return 0
-        fi
-    done < "$CONFIG_FILE"
-    return 1
 }
 
 config_set() {
@@ -156,8 +101,7 @@ initialize_config() {
     CONFIG_FILE="${config_dir}/$(basename "$CONFIG_FILE")"
 
     if [[ ! -e "$CONFIG_FILE" ]]; then
-        cp "$TEMPLATE_FILE" "$CONFIG_FILE"
-        chmod 600 "$CONFIG_FILE"
+        install -m 600 -- "$TEMPLATE_FILE" "$CONFIG_FILE"
         printf '%sCreated %s from .env.example.%s\n' "$COLOR_GREEN" "$CONFIG_FILE" "$COLOR_RESET"
     elif [[ ! -f "$CONFIG_FILE" || ! -r "$CONFIG_FILE" || ! -w "$CONFIG_FILE" ]]; then
         printf '%sConfig must be a readable and writable file: %s%s\n' "$COLOR_RED" "$CONFIG_FILE" "$COLOR_RESET" >&2
@@ -770,30 +714,21 @@ show_config() {
     pause_screen
 }
 
-load_config_environment() {
-    local key
-    local value
-
-    for key in "${CONFIG_KEYS[@]}"; do
-        if value="$(config_get "$key" 2>/dev/null)"; then
-            export "${key}=${value}"
-        fi
-    done
-}
-
 run_controller() {
     local command="$1"
 
     header
     printf '%sRunning %s...%s\n\n' "$COLOR_BLUE" "$command" "$COLOR_RESET"
 
-    if command -v docker >/dev/null 2>&1 \
+    if [[ "${FAN_CONTROL_TUI_LOCAL:-0}" == 1 ]]; then
+        FAN_CONTROL_CONFIG="$CONFIG_FILE" "$CONTROLLER_SCRIPT" "$command"
+    elif command -v docker >/dev/null 2>&1 \
         && docker compose version >/dev/null 2>&1 \
         && docker info >/dev/null 2>&1; then
         docker compose --project-directory "$ROOT_DIR" run --rm --no-deps \
             --env-from-file "$CONFIG_FILE" \
-            --volume "${CONTROLLER_SCRIPT}:/usr/local/bin/fan-control-dev.sh:ro" \
-            --entrypoint /usr/local/bin/fan-control-dev.sh \
+            --volume "${SCRIPT_DIR}:/opt/idrac-source:ro" \
+            --entrypoint /opt/idrac-source/FanControlWithEsxiSmart.sh \
             idrac-fan-control "$command"
     else
         warning "Docker is unavailable; using local binaries for this check."
@@ -817,6 +752,11 @@ run_and_pause() {
 
 run_live_monitor() {
     local log_file interval command_timeout max_age
+
+    if [[ "${FAN_CONTROL_TUI_LOCAL:-0}" == 1 ]]; then
+        FAN_CONTROL_CONFIG="$CONFIG_FILE" "$CONTROLLER_SCRIPT" monitor "$@"
+        return $?
+    fi
 
     log_file="$(config_get LOG_FILE || true)"
     interval="$(config_get CHECK_INTERVAL || true)"
@@ -865,7 +805,11 @@ main_menu() {
             0)
                 header
                 notice "Saved ${CONFIG_FILE} with mode 600."
-                printf 'Next: docker compose run --rm idrac-fan-control diagnose\n'
+                if [[ "${FAN_CONTROL_TUI_LOCAL:-0}" == 1 ]]; then
+                    printf 'Next: run the image with diagnose and the same config mount.\n'
+                else
+                    printf 'Next: docker compose run --rm idrac-fan-control diagnose\n'
+                fi
                 printf 'See README for the supervised fan test and startup steps.\n'
                 return 0
                 ;;

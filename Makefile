@@ -1,8 +1,9 @@
-.PHONY: test test-container validate validate-example tui monitor monitor-demo docker-build
+.PHONY: test test-container test-image validate validate-example tui monitor monitor-demo docker-build
 
 LOCAL_IMAGE ?= idrac-fan-control:local
 TEST_COMMANDS = bash -n src/FanControlWithEsxiSmart.sh && \
 	bash -n src/setIdracFanSpeed.sh && \
+	bash -n src/fan-control-config.sh && \
 	bash -n src/fan-control-tui.sh && \
 	bash -n src/fan-control-monitor.sh && \
 	bash tests/fan-control.test.sh && \
@@ -13,19 +14,24 @@ test:
 	$(TEST_COMMANDS)
 
 test-container: docker-build
+	$(MAKE) test-image
+
+test-image:
 	docker run --rm --network none --volume "$(CURDIR):/workspace:ro" \
-		--workdir /workspace --entrypoint bash "$(LOCAL_IMAGE)" -ec '$(TEST_COMMANDS)'
+		--workdir /workspace --entrypoint env "$(LOCAL_IMAGE)" \
+		-u FAN_CONTROL_CONTAINER -u FAN_CONTROL_CONFIG bash -ec '$(TEST_COMMANDS)'
 	docker run --rm --network none \
 		-e DRY_RUN=true -e IDRAC_IP=10.0.0.10 -e IDRAC_PASSWORD=test \
 		"$(LOCAL_IMAGE)" manual 35
 	docker run --rm --network none "$(LOCAL_IMAGE)" monitor --demo --once
+	bash tests/container-image.test.sh "$(LOCAL_IMAGE)"
 	bash tests/docker-stop.test.sh "$(LOCAL_IMAGE)"
 
 validate:
 	@test -f .env || { echo "Missing .env; run 'make tui' first" >&2; exit 1; }
 	docker compose run --rm --no-deps \
-		--volume "$(CURDIR)/src/FanControlWithEsxiSmart.sh:/usr/local/bin/fan-control-dev.sh:ro" \
-		--entrypoint /usr/local/bin/fan-control-dev.sh \
+		--volume "$(CURDIR)/src:/fan-control-dev:ro" \
+		--entrypoint /fan-control-dev/FanControlWithEsxiSmart.sh \
 		idrac-fan-control validate
 
 validate-example:

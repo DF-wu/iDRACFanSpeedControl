@@ -6,17 +6,23 @@ This recipe uses Docker Apps on TrueNAS SCALE 24.10 and later. Enable Apps and s
 
 ## Prepare a dataset and settings
 
-1. Create a dataset for the app settings and logs, such as `tank/apps/idrac-fan-control`. The examples use `/mnt/tank/apps/idrac-fan-control`. Substitute your actual path everywhere.
-2. Copy [.env.example](../.env.example) to `.env` in the dataset. Set the file permissions to `600` and restrict dataset access to NAS administrators. Fill in the iDRAC address, username and password. Start with `TEMPERATURE_SOURCES=idrac`, `OPERATION_MODE=auto`, `DRY_RUN=false`, and `RESTORE_AUTO_ON_EXIT=true`.
-3. Create `logs` and `secrets` directories in the dataset. Save the [TrueNAS Compose recipe](../deploy/truenas.compose.yml) in the dataset as `compose.yml`. Update all three absolute paths in that file. Keep credentials in `.env` so the YAML can be edited and shared separately.
+Create a dataset for settings and logs, such as `tank/apps/idrac-fan-control`. Substitute your actual path for `/mnt/tank/apps/idrac-fan-control`. Restrict access to NAS administrators because the settings contain iDRAC credentials.
 
-To select disks or NVIDIA GPUs interactively, run the wizard from a project checkout on the TrueNAS host. Pass the dataset's `.env` path and select **Quick setup wizard**.
+In TrueNAS Shell or an administrator SSH session, pull the image and open its setup menu. Use `sudo` if the account needs it to access Docker.
 
 ~~~bash
-bash src/fan-control-tui.sh --config /mnt/tank/apps/idrac-fan-control/.env
+image=ghcr.io/df-wu/idrac-fan-control:latest
+dataset=/mnt/tank/apps/idrac-fan-control
+sudo mkdir -p -m 700 "$dataset/config" "$dataset/logs" "$dataset/secrets"
+sudo docker pull "$image"
+sudo docker run --rm -it --network host \
+  -v "$dataset/config:/config" -v "$dataset/secrets:/run/secrets:ro" \
+  "$image" setup
 ~~~
 
-Add the selected devices to the saved YAML before running diagnostics. Local discovery sees the devices available to the shell where the wizard runs. GPU passthrough to Linux VMs can use the remote GPU source over SSH. [Source selection and fan curve](TEMPERATURE_SOURCES.md#choose-devices-with-the-setup-wizard)
+Choose **Quick setup wizard**, enter the iDRAC connection settings, and save. The wizard writes `$dataset/config/.env`. For SMART discovery, pass a `--device` option for each disk to the setup container. For local NVIDIA discovery, add `--gpus all` on a host with NVIDIA support. For a GPU passed through to a Linux VM, use the remote GPU source and put its SSH key in the `secrets` directory. [Source selection and fan curve](TEMPERATURE_SOURCES.md#choose-devices-with-the-setup-wizard)
+
+Save the contents of the [TrueNAS Compose recipe](../deploy/truenas.compose.yml) as `compose.yml` in the dataset. Set the same image tag and update its absolute paths. Add the chosen disk and GPU mappings to the recipe. Existing App definitions can keep their `env_file` settings and mount paths when upgrading the image.
 
 ## Check the hardware from TrueNAS
 
@@ -55,7 +61,7 @@ Press Space to pause or resume the display and `q` to leave. For a single snapsh
 sudo docker compose -f "$idrac_recipe" run --rm --no-deps -T idrac-fan-control monitor --once
 ~~~
 
-The recipe loads `/mnt/tank/apps/idrac-fan-control/.env` and mounts its `logs` directory at `/var/log/fan-control`. The default log resolves to `/mnt/tank/apps/idrac-fan-control/logs/fan_control.log` on TrueNAS. When using a different `LOG_DIR`, mount it in both the app YAML and the saved recipe so the dashboard can read it. [Dashboard troubleshooting](TROUBLESHOOTING.md#儀表板)
+The recipe mounts the dataset’s `config` directory at `/config` and its `logs` directory at `/var/log/fan-control`. The default log resolves to `/mnt/tank/apps/idrac-fan-control/logs/fan_control.log` on TrueNAS. When using a different `LOG_DIR`, mount it in both the app YAML and the saved recipe so the dashboard can read it. [Dashboard troubleshooting](TROUBLESHOOTING.md#儀表板)
 
 ### Add disks or GPUs later
 
@@ -71,7 +77,7 @@ For local disks, add a Compose `devices` entry for each configured path, such as
 ## TrueNAS 安裝摘要
 
 - 適用於使用 Docker Apps 的 TrueNAS SCALE 24.10 以上。先設定 Apps pool，再建立存放設定與日誌的 dataset，例如 `tank/apps/idrac-fan-control`。 [TrueNAS Apps 文件](https://apps.truenas.com/managing-apps/installing-custom-apps/)
-- 將 [.env.example](../.env.example) 複製為 dataset 內的 `.env` 並設權限為 `600`。填寫 iDRAC 帳密與位址，先用 `TEMPERATURE_SOURCES=idrac`、`OPERATION_MODE=auto`、`DRY_RUN=false`、`RESTORE_AUTO_ON_EXIT=true`。建立 `logs`、`secrets` 目錄，將[安裝範本](../deploy/truenas.compose.yml)存成 `compose.yml`，並替換範本的三個絕對路徑。
+- 用上方的 `docker run ... setup` 指令開啟精靈，儲存至 dataset 的 `config/.env`。將[安裝範本](../deploy/truenas.compose.yml)存成 `compose.yml`，填入相同映像版本並替換掛載路徑。選了磁碟或 GPU 時，也要在範本設定裝置存取。
 - 在 Shell 執行上方的 `diagnose` 指令。確認唯讀檢查通過後，保持 iDRAC Web UI 開啟，用 `manual 100` 短暫測試風扇轉速，再執行 `restore` 確認能交還 Dell 控制。
 - 開啟 **Apps → Discover Apps → ⋮ → Install via YAML**，貼上已修改路徑的範本。將貼上的 YAML 設為 `command: [auto]` 和 `restart: unless-stopped` 再儲存。查看 App logs 或 dataset 的 `logs/fan_control.log`，確認在實際負載下散熱正常。
 - 完成第一個控制週期後，從 TrueNAS Shell 用儲存的 Compose 範本開啟唯讀儀表板。按 `q` 離開畫面，App 照常運作。若要取得一次性的文字快照，使用同一節的 `monitor --once` 指令。 [監看指令](#view-the-live-dashboard)

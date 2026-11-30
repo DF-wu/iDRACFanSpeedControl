@@ -4,7 +4,7 @@
 
 ## Choose devices with the setup wizard
 
-From the checkout on the Linux host that can see your local devices, run `make tui` and select **Quick setup wizard**. Enter the iDRAC connection settings, choose the source preset or a custom source list, then choose the devices for each source. Enter comma-separated numbers to select several devices. You can enter device paths or GPU UUIDs manually if discovery is unavailable.
+From the directory holding your configuration, run the image with `setup` and select **Quick setup wizard**. Enter the iDRAC settings, choose a source preset or custom list, then select devices by entering comma-separated numbers. Enter device paths or GPU UUIDs manually if discovery is unavailable. [Docker quick start](../README.md#quick-start-with-docker)
 
 | Source | What the controller reads |
 | --- | --- |
@@ -14,7 +14,7 @@ From the checkout on the Linux host that can see your local devices, run `make t
 | `esxi` | SMART temperature from the configured ESXi storage device through SSH and `esxcli`. |
 | `remote_gpu` | NVIDIA GPU temperatures over SSH. After configuring the hosts, use the optional inventory step to pick individual GPUs on those hosts. |
 
-Confirm the device list, offsets, required sources, and fan curve before saving. Running the wizard saves configuration. Apply the printed disk mappings or GPU Compose settings as needed, then run `validate` and the read-only `diagnose` before turning on continuous control.
+Confirm the device list, offsets, required sources, and fan curve before saving to `config/.env`. Use the same device options for `setup`, `diagnose`, and `auto`. Run `validate` and the read-only `diagnose` before turning on continuous control.
 
 ### How the readings drive the fans
 
@@ -26,12 +26,19 @@ The required-source list applies per source. If `linux_disk` is required and thr
 
 ### Discovery and runtime access
 
-- SMART discovery needs `smartctl`, `jq` and access to the devices from the machine running the wizard. A drive in standby may have no temperature preview. Some RAID controllers need a controller-specific disk selector, which the wizard skips. After selecting disks, map each path into the controller container. [smartctl manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in) · [Compose devices](https://docs.docker.com/reference/compose-file/services/#devices)
+- The image includes `smartctl` and `jq`. Pass `--device /dev/nvme1:/dev/nvme1` for each disk you want the wizard or controller to read. A drive in standby may have no temperature preview. Some RAID controllers need a controller-specific disk selector, which the wizard skips. [smartctl manual](https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in) · [Compose devices](https://docs.docker.com/reference/compose-file/services/#devices)
 - `GPU_DEVICES` accepts NVIDIA UUIDs separated by commas. `REMOTE_GPU_DEVICES` accepts comma-separated `host/GPU-UUID` pairs. An empty list uses all visible GPUs for that source. With an explicit remote list, the controller reads only hosts and UUIDs included in the list. [NVIDIA System Management Interface](https://docs.nvidia.com/deploy/nvidia-smi/index.html)
-- Local GPU containers need NVIDIA driver access. Use `docker-compose.gpu.yml` alongside the standard Compose file. The device list chooses which readings enter the curve. The Compose configuration controls which devices the container can see. [Docker GPU support](https://docs.docker.com/compose/how-tos/gpu-support/)
-- The wizard uses SSH credentials readable on the machine running it. For remote inventory, make sure its SSH identity is accessible there. The container itself needs the key at the mounted path used in `.env`.
+- Local GPU containers need NVIDIA drivers and NVIDIA Container Toolkit on the host. Pass `--gpus all` to the setup and controller containers, or use `docker-compose.gpu.yml` with an existing Compose deployment. The selected UUIDs determine which visible GPUs contribute readings. [Docker GPU support](https://docs.docker.com/compose/how-tos/gpu-support/)
+- For remote inventory and continuous SSH reads, mount the key directory with `-v "$PWD/secrets:/run/secrets:ro"` on both containers. Enter `/run/secrets/<key-name>` as the key path. The remote host supplies `nvidia-smi` or `esxcli`.
 
-Use a controller image that supports GPU selection. Run `config` in the image and check **Local GPU devices** and **Remote GPU devices** before starting `auto`. A build from this checkout can be used when the published image predates the wizard. [Build and select a local image](MONITOR.md#open-a-live-dashboard)
+For example, open setup with one local SMART disk and NVIDIA GPU access. Use the same image selected in the quick start.
+
+~~~bash
+docker run --rm -it --network host -v "$PWD/config:/config" \
+  --device /dev/nvme1:/dev/nvme1 --gpus all "$image" setup
+~~~
+
+Before starting `auto`, use the image’s `config` command to check **Local GPU devices** and **Remote GPU devices**.
 
 ## Controller interface
 

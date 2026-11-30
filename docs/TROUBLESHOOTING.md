@@ -3,20 +3,22 @@
 溫度或轉速異常時，先在 iDRAC Web UI 或實體主控台查看機器。停止持續控制的服務，再交還 Dell 自動控制。
 
 ~~~bash
-docker compose stop idrac-fan-control
-docker compose run --rm idrac-fan-control restore
+docker stop idrac-fan-control
+docker run --rm --network host -v "$PWD/config:/config:ro" "$image" restore
 ~~~
+
+指令使用安裝時選定的映像和目錄。Compose 服務用 `docker compose stop idrac-fan-control` 和 `docker compose run --rm idrac-fan-control restore`。
 
 確認 Dell 自動控制已恢復。若連線中斷，先恢復管理網路或從機器端處理。TrueNAS Apps 請依 [TrueNAS 復原流程](TRUENAS.md#stop-restore-or-change-image-versions)停止 App 後重試還原。
 
 ## 先看這些輸出
 
 ~~~bash
-docker compose run --rm idrac-fan-control config
-docker compose run --rm idrac-fan-control validate
-docker compose run --rm idrac-fan-control diagnose
-docker compose ps
-docker compose logs --tail 100 idrac-fan-control
+docker run --rm --network host -v "$PWD/config:/config:ro" "$image" config
+docker run --rm --network host -v "$PWD/config:/config:ro" "$image" validate
+docker run --rm --network host -v "$PWD/config:/config:ro" \
+  -v "$PWD/logs:/var/log/fan-control" "$image" diagnose
+docker logs --tail 100 idrac-fan-control
 tail -n 100 logs/fan_control.log
 ~~~
 
@@ -24,7 +26,7 @@ tail -n 100 logs/fan_control.log
 
 | 症狀 | 檢查方式 |
 | --- | --- |
-| 設定提示缺少值或使用佔位值 | 填入 `IDRAC_IP`、`IDRAC_ID`、`IDRAC_PASSWORD` 及所選來源的設定。照 [.env.example](../.env.example) 查閱各欄位用途。 |
+| 設定提示缺少值或使用佔位值 | 確認掛載的 `config/.env` 由精靈儲存，再檢查 `IDRAC_IP`、`IDRAC_ID`、`IDRAC_PASSWORD` 及所選來源的設定。照 [.env.example](../.env.example) 查閱各欄位用途。 |
 | iDRAC/IPMI 顯示 FAIL | 確認 IPMI over LAN 已開啟、UDP 623 可達、帳密正確。查看下方 IPMI 檢查。 |
 | iDRAC/IPMI 顯示 SKIP，診斷以非零結束 | `DRY_RUN=true` 會略過實際 IPMI 探測。將它設為 `false` 並重跑 `diagnose` 以驗證連線。 |
 | iDRAC 能讀取但風扇寫入被拒絕 | 確認帳號權限、機型和韌體是否支援 OEM 風扇指令。依快速開始的步驟執行受監督的手動測試與還原。 |
@@ -38,12 +40,12 @@ tail -n 100 logs/fan_control.log
 
 | 畫面或症狀 | 檢查方式 |
 | --- | --- |
-| `Waiting` | 等第一個控制週期寫入日誌。若已在運行，檢查 `LOG_FILE`、掛載路徑與讀取權限。`make monitor` 從 checkout 的 `logs/` 讀取，自訂路徑可傳給 `src/fan-control-monitor.sh --log PATH`。 |
+| `Waiting` | 等第一個控制週期寫入日誌。若已在運行，檢查 `LOG_FILE`、掛載路徑與讀取權限。把正在使用的日誌目錄掛載給儀表板，自訂檔名可用 `monitor --log PATH` 指定容器內的路徑。 |
 | `Stale (Normal)` 或 `Stale (Fail-safe)` | 括號內是最後一筆紀錄的狀態。查看控制器是否仍在更新日誌，並檢查容器日誌中的感測器、IPMI 或寫入錯誤。過期門檻預設為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，由 `HEALTHCHECK_MAX_AGE` 調整。 |
 | `Fail-safe` | 控制器記錄了保護轉速。查看容器日誌是哪個必要來源缺少讀值，或全部來源是否都沒有有效讀值。實際 RPM 可在 iDRAC Web UI 確認。 |
 | 只印一次就退出 | `--once`、`TERM=dumb` 或無互動終端時會輸出單次快照。要持續更新，請在互動終端執行，並省略 `--once` 與 Compose 的 `-T`。 |
-| `Resize terminal` 或圖形字元異常 | 將視窗放大到至少 38 欄、17 列。圖形字元無法正常顯示時，加上 `--ascii`。顏色難以辨識時，用 `NO_COLOR=1 make monitor`。 |
-| `Unknown command: monitor` | 確認正在使用含儀表板指令的映像版本，並檢查 Compose 內的映像標籤。 |
+| `Resize terminal` 或圖形字元異常 | 將視窗放大到至少 38 欄、17 列。圖形字元無法正常顯示時，加上 `--ascii`。顏色難以辨識時，在映像名稱前加 Docker 參數 `-e NO_COLOR=1`。 |
+| `Unknown command: setup` 或 `Unknown command: monitor` | 確認映像標籤，用 `docker pull "$image"` 取得已發布版本。 |
 
 在 TrueNAS 上確認儲存的 Compose 範本與 App 掛載同一份日誌。 [TrueNAS 監看指令](TRUENAS.md#view-the-live-dashboard)
 
