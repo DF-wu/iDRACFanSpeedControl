@@ -21,13 +21,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Run tests
-        run: make test
+      - name: Build the image and run tests without hardware
+        run: make test-container
 
-      - name: Validate Compose file
+      - name: Validate deployment examples
         run: |
           cp .env.example .env
-          docker compose config >/tmp/compose.yml
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
+          docker compose -f deploy/truenas.compose.yml config --no-env-resolution --quiet
 
   docker:
     runs-on: ubuntu-latest
