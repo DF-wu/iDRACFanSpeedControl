@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=nvidia/cuda:12.9.0-runtime-ubuntu24.04
+ARG BASE_IMAGE=ubuntu:24.04
 FROM ${BASE_IMAGE}
 
 LABEL org.opencontainers.image.title="iDRAC Fan Speed Control" \
@@ -6,7 +6,8 @@ LABEL org.opencontainers.image.title="iDRAC Fan Speed Control" \
       org.opencontainers.image.source="https://github.com/DF-wu/iDRACFanSpeedControl"
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    LOG_DIR=/var/log/fan-control
+    LOG_DIR=/var/log/fan-control \
+    NVIDIA_DRIVER_CAPABILITIES=utility
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
