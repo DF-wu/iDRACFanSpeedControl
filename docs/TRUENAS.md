@@ -32,6 +32,23 @@ sudo docker compose -f "$idrac_recipe" run --rm --no-deps idrac-fan-control rest
 2. Paste the configured recipe into **Custom Config**. In the pasted YAML, change `command: [diagnose]` to `command: [auto]` and `restart: "no"` to `restart: unless-stopped`. Select **Save** to deploy. [TrueNAS YAML installation steps](https://apps.truenas.com/managing-apps/installing-custom-apps/#installing-via-yaml)
 3. Open the app logs. Verify the first control cycle reports the expected sensors and fan percentage, then observe actual temperatures through your typical workloads. The persistent cycle log is in the dataset at `logs/fan_control.log`.
 
+### View the live dashboard
+
+After the first control cycle, open a TrueNAS Shell or an SSH terminal and run the dashboard from the saved Compose recipe. Use an image version that includes `monitor` in the recipe. The monitor reads the same dataset log as the app and exiting it leaves the app running.
+
+~~~bash
+idrac_recipe=/mnt/tank/apps/idrac-fan-control/compose.yml
+sudo docker compose -f "$idrac_recipe" run --rm --no-deps idrac-fan-control monitor
+~~~
+
+Press Space to pause or resume the display and `q` to leave. For a single snapshot in scripts or a shell without a terminal, disable the Compose TTY and pass `--once`.
+
+~~~bash
+sudo docker compose -f "$idrac_recipe" run --rm --no-deps -T idrac-fan-control monitor --once
+~~~
+
+The recipe loads `/mnt/tank/apps/idrac-fan-control/.env` and mounts its `logs` directory at `/var/log/fan-control`. The default log resolves to `/mnt/tank/apps/idrac-fan-control/logs/fan_control.log` on TrueNAS. When using a different `LOG_DIR`, mount it in both the app YAML and the saved recipe so the dashboard can read it. [Dashboard troubleshooting](TROUBLESHOOTING.md#儀表板)
+
 ### Add disks or GPUs later
 
 For local disks, add a Compose `devices` entry for each configured path, such as `/dev/nvme1:/dev/nvme1`. For GPUs in a VM, use `remote_gpu` and put the SSH key in the dataset's `secrets` directory. Apply the same source settings and device mappings to the saved YAML and the app YAML so diagnostics use the deployed configuration. [Temperature source setup](TEMPERATURE_SOURCES.md)
@@ -49,4 +66,5 @@ For local disks, add a Compose `devices` entry for each configured path, such as
 - 將 [.env.example](../.env.example) 複製為 dataset 內的 `.env` 並設權限為 `600`。填寫 iDRAC 帳密與位址，先用 `TEMPERATURE_SOURCES=idrac`、`OPERATION_MODE=auto`、`DRY_RUN=false`、`RESTORE_AUTO_ON_EXIT=true`。建立 `logs`、`secrets` 目錄，將[安裝範本](../deploy/truenas.compose.yml)存成 `compose.yml`，並替換範本的三個絕對路徑。
 - 在 Shell 執行上方的 `diagnose` 指令。確認唯讀檢查通過後，保持 iDRAC Web UI 開啟，用 `manual 100` 短暫測試風扇轉速，再執行 `restore` 確認能交還 Dell 控制。
 - 開啟 **Apps → Discover Apps → ⋮ → Install via YAML**，貼上已修改路徑的範本。將貼上的 YAML 設為 `command: [auto]` 和 `restart: unless-stopped` 再儲存。查看 App logs 或 dataset 的 `logs/fan_control.log`，確認在實際負載下散熱正常。
+- 完成第一個控制週期後，從 TrueNAS Shell 用儲存的 Compose 範本開啟唯讀儀表板。按 `q` 離開畫面，App 照常運作。若要取得一次性的文字快照，使用同一節的 `monitor --once` 指令。 [監看指令](#view-the-live-dashboard)
 - 要復原時，先在 Apps 停止 App，再從 Shell 使用同一個 `compose.yml` 執行 `restore`，最後在 iDRAC Web UI 確認。升級前保存原設定及映像版本，換映像時一併調整 App 和 Shell 檢查使用的 YAML。

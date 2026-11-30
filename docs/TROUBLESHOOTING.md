@@ -34,6 +34,19 @@ tail -n 100 logs/fan_control.log
 | 容器反覆重啟 | 從 `docker compose logs` 查看啟動時的驗證和權限錯誤。修正後先重新執行 `validate` 與 `diagnose`。 |
 | 停止後仍是手動轉速 | 確認服務已停和 iDRAC 可達。重跑 `restore`，並在 iDRAC 確認還原。 |
 
+## 儀表板
+
+| 畫面或症狀 | 檢查方式 |
+| --- | --- |
+| `Waiting` | 等第一個控制週期寫入日誌。若已在運行，檢查 `LOG_FILE`、掛載路徑與讀取權限。`make monitor` 從 checkout 的 `logs/` 讀取，自訂路徑可傳給 `src/fan-control-monitor.sh --log PATH`。 |
+| `Stale (Normal)` 或 `Stale (Fail-safe)` | 括號內是最後一筆紀錄的狀態。查看控制器是否仍在更新日誌，並檢查容器日誌中的感測器、IPMI 或寫入錯誤。過期門檻預設為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，由 `HEALTHCHECK_MAX_AGE` 調整。 |
+| `Fail-safe` | 控制器記錄了保護轉速。查看容器日誌是哪個必要來源缺少讀值，或全部來源是否都沒有有效讀值。實際 RPM 可在 iDRAC Web UI 確認。 |
+| 只印一次就退出 | `--once`、`TERM=dumb` 或無互動終端時會輸出單次快照。要持續更新，請在互動終端執行，並省略 `--once` 與 Compose 的 `-T`。 |
+| `Resize terminal` 或圖形字元異常 | 將視窗放大到至少 38 欄、17 列。圖形字元無法正常顯示時，加上 `--ascii`。顏色難以辨識時，用 `NO_COLOR=1 make monitor`。 |
+| `Unknown command: monitor` | 確認正在使用含儀表板指令的映像版本，並檢查 Compose 內的映像標籤。 |
+
+在 TrueNAS 上確認儲存的 Compose 範本與 App 掛載同一份日誌。 [TrueNAS 監看指令](TRUENAS.md#view-the-live-dashboard)
+
 ## 檢查 iDRAC 和感測器
 
 查看原始機箱狀態與溫度感測器：
