@@ -35,6 +35,7 @@ PROGRAM_NAME="$(basename "$0")"
 
 : "${OPERATION_MODE:=manual}"
 : "${TEMPERATURE_SOURCES:=esxi}"
+: "${REQUIRED_TEMPERATURE_SOURCES:=}"
 : "${WITH_GPU_TEMP:=false}"
 : "${GPU_TEMP_OFFSET:=15}"
 : "${CHECK_INTERVAL:=60}"
@@ -348,6 +349,14 @@ validate_sources() {
         fi
     done
 
+    IFS=',' read -r -a source_list <<< "$(normalize_csv_list "${REQUIRED_TEMPERATURE_SOURCES,,}")"
+    for source in "${source_list[@]}"; do
+        if ! source_enabled_in_list "$source" "$sources"; then
+            log "ERROR" "Required temperature source '${source}' is not enabled in TEMPERATURE_SOURCES"
+            error=1
+        fi
+    done
+
     return "$error"
 }
 
@@ -483,7 +492,7 @@ run_ipmitool() {
     fi
 
     log "DEBUG" "Running IPMI command against ${IDRAC_IP}: ${args[*]}"
-    timeout "$COMMAND_TIMEOUT" env IPMI_PASSWORD="$IDRAC_PASSWORD" \
+    IPMI_PASSWORD="$IDRAC_PASSWORD" timeout "$COMMAND_TIMEOUT" \
         ipmitool -I "$IPMI_INTERFACE" -H "$IDRAC_IP" -U "$IDRAC_ID" -E \
         -N "$IPMI_TIMEOUT" -R "$IPMI_RETRIES" "${args[@]}"
 }
@@ -496,15 +505,17 @@ set_fan_speed() {
     hex_speed="$(fan_speed_to_hex "$fan_speed")"
 
     log "INFO" "Setting fan speed to ${fan_speed}% (0x${hex_speed})"
-    run_ipmitool raw 0x30 0x30 0x01 0x00 || return 1
-    if ! run_ipmitool raw 0x30 0x30 0x02 0xff "0x${hex_speed}"; then
-        log "ERROR" "Fan speed command failed after manual control was enabled; attempting to restore Dell automatic control"
+    if ! run_ipmitool raw 0x30 0x30 0x01 0x00 \
+        || ! run_ipmitool raw 0x30 0x30 0x02 0xff "0x${hex_speed}"; then
+        log "ERROR" "IPMI fan write failed; attempting to restore Dell automatic control"
         restore_auto_control || log "ERROR" "Emergency restore of Dell automatic fan control failed"
         return 1
     fi
 }
 
 restore_auto_control() {
+    LAST_SPEED=""
+    LAST_LEVEL=""
     log "INFO" "Restoring iDRAC automatic fan control"
     run_ipmitool raw 0x30 0x30 0x01 0x01
 }
@@ -773,7 +784,7 @@ temperature_source_idrac_adjust() { printf '%s' "$1"; }
 
 temperature_source_gpu_validate() {
     if ! is_true "$DRY_RUN" && ! command -v nvidia-smi >/dev/null 2>&1; then
-        log "WARN" "GPU source is enabled but nvidia-smi is unavailable; fail-safe will be used if no other source succeeds"
+        log "WARN" "GPU source is enabled but nvidia-smi is unavailable"
     fi
 }
 temperature_source_gpu_collect() { get_gpu_temperatures; }
@@ -894,27 +905,45 @@ collect_temperature_readings() {
     return "$found"
 }
 
-calculate_decision_temperature() {
+usable_temperature_readings() {
     local readings="$1"
     local source
     local label
     local temp
     local adjusted
-    local max_temp=""
-    local detail_text=""
+    local magnitude decimal
 
     while IFS=$'\t' read -r source label temp; do
         [[ -z "${source:-}" || -z "${temp:-}" ]] && continue
         is_integer "$temp" || continue
-        if (( temp < -20 || temp > 150 )); then
+        # Strip leading zeroes before Bash arithmetic can interpret octal.
+        magnitude="${temp#-}"
+        magnitude="${magnitude#"${magnitude%%[!0]*}"}"
+        decimal="${temp%%[0-9]*}${magnitude:-0}"
+        if (( ${#magnitude} > 3 || decimal < -20 || decimal > 150 )); then
             log "WARN" "Temperature source '${source}' returned an implausible reading for ${label}: ${temp}C"
             continue
         fi
+        temp="$decimal"
 
         if ! adjusted="$(temperature_source_method "$source" adjust "$temp")" || ! is_integer "$adjusted"; then
             log "WARN" "Temperature source '${source}' returned an invalid adjusted value for ${label}"
             continue
         fi
+        printf '%s\t%s\t%s\t%s\n' "$source" "$label" "$temp" "$adjusted"
+    done <<< "$readings"
+}
+
+decision_from_usable_readings() {
+    local readings="$1"
+    local source label temp adjusted
+    local max_temp="" detail_text=""
+    local -A available=()
+    local -a required
+
+    while IFS=$'\t' read -r source label temp adjusted; do
+        [[ -n "$source" ]] || continue
+        available["$source"]=1
         if [[ "$adjusted" != "$temp" ]]; then
             detail_text="${detail_text:+${detail_text}, }${source}:${label}=${temp}C(adjusted=${adjusted}C)"
         else
@@ -926,8 +955,20 @@ calculate_decision_temperature() {
         fi
     done <<< "$readings"
 
+    IFS=',' read -r -a required <<< "$(normalize_csv_list "${REQUIRED_TEMPERATURE_SOURCES,,}")"
+    for source in "${required[@]}"; do
+        if [[ -z "${available[$source]:-}" ]]; then
+            log "WARN" "Required temperature source '${source}' has no usable reading"
+            return 1
+        fi
+    done
+
     [[ -n "$max_temp" ]] || return 1
     printf '%s\t%s\n' "$max_temp" "$detail_text"
+}
+
+calculate_decision_temperature() {
+    decision_from_usable_readings "$(usable_temperature_readings "$1")"
 }
 
 get_decision_temperature() {
@@ -1074,7 +1115,7 @@ choose_fan_speed() {
 prepare_log_dir() {
     [[ -n "$LOG_DIR" ]] || return 0
     mkdir -p "$LOG_DIR" || return 1
-    touch "${LOG_DIR}/${LOG_FILE}" || return 1
+    : >> "${LOG_DIR}/${LOG_FILE}"
 }
 
 write_status_log() {
@@ -1092,17 +1133,21 @@ write_status_log() {
 }
 
 control_cycle() {
-    local decision_line
+    local decision_line="${1-}"
     local temp
     local details
     local selected
     local level
     local speed
 
-    if decision_line="$(get_decision_temperature)"; then
+    if (( $# == 0 )); then
+        decision_line="$(get_decision_temperature)" || decision_line=""
+    fi
+    if [[ -n "$decision_line" ]]; then
         IFS=$'\t' read -r temp details <<< "$decision_line"
-        selected="$(choose_fan_speed "$temp" "$LAST_LEVEL")"
+        selected="$(choose_fan_speed "$temp" "$LAST_LEVEL")" || return 1
         IFS=$'\t' read -r level speed <<< "$selected"
+        [[ -n "$speed" ]] || return 1
 
         if [[ "$speed" != "$LAST_SPEED" ]]; then
             set_fan_speed "$speed" || return 1
@@ -1112,10 +1157,10 @@ control_cycle() {
         LAST_SPEED="$speed"
         log "INFO" "Control temp ${temp}C -> ${level} (${speed}%). Sources: ${details}"
         write_status_log "$temp" "$level" "$speed" "ok" "$details"
-        return 0
+        return $?
     fi
 
-    log "ERROR" "No valid temperature readings were available"
+    log "ERROR" "Temperature readings were insufficient for a fan-curve decision"
     if is_true "$FAILSAFE_ON_ERROR"; then
         if [[ "$LAST_SPEED" != "$FAILSAFE_FAN_SPEED" ]]; then
             set_fan_speed "$FAILSAFE_FAN_SPEED" || return 1
@@ -1124,7 +1169,7 @@ control_cycle() {
         LAST_SPEED="$FAILSAFE_FAN_SPEED"
         log "WARN" "Fail-safe fan speed applied: ${FAILSAFE_FAN_SPEED}%"
         write_status_log "unknown" "failsafe" "$FAILSAFE_FAN_SPEED" "failsafe" "temperature read failed"
-        return 0
+        return $?
     fi
 
     return 1
@@ -1147,29 +1192,47 @@ manual_mode() {
 }
 
 cleanup_auto_mode() {
+    local job_pid="$1" decision_file="$2"
     trap - EXIT
+    if [[ -n "$job_pid" ]]; then
+        kill "$job_pid" 2>/dev/null || true
+    fi
+    rm -f -- "$decision_file" || log "WARN" "Cannot remove temporary temperature decision at $decision_file"
     if is_true "$RESTORE_AUTO_ON_EXIT"; then
         restore_auto_control || log "ERROR" "Failed to restore iDRAC automatic fan control"
     fi
 }
 
 auto_mode() {
+    local job_pid="" decision_file decision_line
+
     prepare_log_dir || {
         log "ERROR" "Cannot write log file at ${LOG_DIR}/${LOG_FILE}"
         return 1
     }
+    decision_file="$(mktemp)" || return 1
+    trap 'cleanup_auto_mode "$job_pid" "$decision_file"' EXIT
+    trap 'exit 130' INT TERM
 
     log "INFO" "Automatic fan control started"
     log "INFO" "Temperature sources: $(normalize_sources)"
     log "INFO" "Fan curve: $(fan_curve_mode); hysteresis: $(hysteresis_description)"
     log "INFO" "Check interval: ${CHECK_INTERVAL}s, fail-safe: ${FAILSAFE_FAN_SPEED}%"
 
-    trap cleanup_auto_mode EXIT
-    trap 'exit 130' INT TERM
-
     while true; do
-        control_cycle || log "ERROR" "Control cycle failed"
-        sleep "$CHECK_INTERVAL"
+        # Wait in Bash so TERM can interrupt reads. Only this process writes fan settings.
+        decision_line=""
+        get_decision_temperature > "$decision_file" &
+        job_pid=$!
+        if wait "$job_pid"; then
+            IFS= read -r decision_line < "$decision_file" || true
+        fi
+        job_pid=""
+        control_cycle "$decision_line" || log "ERROR" "Control cycle failed"
+        sleep "$CHECK_INTERVAL" &
+        job_pid=$!
+        wait "$job_pid"
+        job_pid=""
     done
 }
 
@@ -1224,6 +1287,7 @@ print_effective_config() {
     printf '%s\n' '------------------------------------------------------------'
     config_row "Operation mode" "$OPERATION_MODE"
     config_row "Temperature sources" "$(normalize_sources)"
+    config_row "Required sources" "${REQUIRED_TEMPERATURE_SOURCES:-none}"
     config_row "iDRAC target" "${IDRAC_ID}@${IDRAC_IP:-not set} (${IPMI_INTERFACE})"
     config_row "iDRAC password" "$(credential_state "$IDRAC_PASSWORD")"
     config_row "ESXi target" "${ESXI_USERNAME}@${ESXI_HOST:-not set}:${ESXI_SSH_PORT}"
@@ -1257,10 +1321,10 @@ reading_summary() {
     local readings="$1"
     local source
     local label
-    local temp
+    local temp _adjusted
     local summary=""
 
-    while IFS=$'\t' read -r source label temp; do
+    while IFS=$'\t' read -r source label temp _adjusted; do
         [[ -z "${source:-}" || -z "${temp:-}" ]] && continue
         summary="${summary:+${summary}, }${label}=${temp}C"
     done <<< "$readings"
@@ -1288,14 +1352,20 @@ diagnose_mode() {
     diagnostic_row "PASS" "configuration" "static validation passed"
     diagnostic_row "PASS" "fan curve" "$(fan_curve_mode); hysteresis: $(hysteresis_description)"
 
-    if [[ -z "$LOG_DIR" ]] || prepare_log_dir; then
+    if [[ -z "$LOG_DIR" ]] || {
+        mkdir -p "$LOG_DIR" && [[ -w "$LOG_DIR" ]] \
+            && [[ ! -e "$LOG_DIR/$LOG_FILE" || ( -f "$LOG_DIR/$LOG_FILE" && -w "$LOG_DIR/$LOG_FILE" ) ]]
+    }; then
         diagnostic_row "PASS" "log path" "${LOG_DIR:-disabled}"
     else
         diagnostic_row "FAIL" "log path" "cannot write ${LOG_DIR}/${LOG_FILE}"
         failures=$((failures + 1))
     fi
 
-    if output="$(run_ipmitool mc info)"; then
+    if is_true "$DRY_RUN"; then
+        diagnostic_row "SKIP" "iDRAC/IPMI" "DRY_RUN=true prevents checking the connection"
+        failures=$((failures + 1))
+    elif output="$(run_ipmitool mc info)"; then
         summary="$(awk -F: '/Firmware Revision|Product Name/ { gsub(/^[ \t]+|[ \t]+$/, "", $2); printf "%s%s", separator, $2; separator=", " }' <<< "$output")"
         diagnostic_row "PASS" "iDRAC/IPMI" "${summary:-connection and authentication succeeded}"
     else
@@ -1306,8 +1376,8 @@ diagnose_mode() {
     sources="$(normalize_sources)"
     IFS=',' read -r -a source_list <<< "$sources"
     for source in "${source_list[@]}"; do
-        output=""
         output="$(temperature_source_method "$source" collect)" || true
+        output="$(usable_temperature_readings "$output")"
 
         if [[ -n "$output" ]]; then
             diagnostic_row "PASS" "source:${source}" "$(reading_summary "$output")"
@@ -1318,14 +1388,14 @@ diagnose_mode() {
         fi
     done
 
-    if [[ -n "$readings" ]] && decision="$(calculate_decision_temperature "$readings")"; then
+    if [[ -n "$readings" ]] && decision="$(decision_from_usable_readings "$readings")"; then
         IFS=$'\t' read -r temp details <<< "$decision"
         selected="$(choose_fan_speed "$temp")"
         IFS=$'\t' read -r level speed <<< "$selected"
         diagnostic_row "PASS" "decision preview" "${temp}C -> ${level} (${speed}%), no command sent"
         log "DEBUG" "Diagnostic source details: ${details}"
     else
-        diagnostic_row "FAIL" "decision preview" "no usable temperature remains"
+        diagnostic_row "FAIL" "decision preview" "missing usable readings from required or all sources"
         failures=$((failures + 1))
     fi
 

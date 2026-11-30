@@ -101,6 +101,15 @@ test_new_source_configuration_round_trips() {
     assert_eq 'set (13 characters)' "$(masked_state "$(config_get REMOTE_GPU_PASSWORD)")" "masks the remote GPU credential"
 }
 
+test_required_sources_round_trip() {
+    select_sources <<< $'4\nlinux_disk\n' >/dev/null
+    load_config_environment
+    assert_eq 'idrac,linux_disk' "$TEMPERATURE_SOURCES" "stores selected temperature sources"
+    assert_eq linux_disk "$REQUIRED_TEMPERATURE_SOURCES" "passes the required source to the controller"
+    select_sources <<< $'1\n-\n' >/dev/null
+    assert_eq '' "$(config_get REQUIRED_TEMPERATURE_SOURCES)" "clears the previous requirement"
+}
+
 test_interpolation_round_trip() {
     assert_eq true "$(config_get FAN_SPEED_INTERPOLATION)" "new configurations enable interpolation"
     configure_curve <<< $'no\n\n\n\n\n\n\n\n\n' >/dev/null
@@ -136,5 +145,6 @@ test_config_rejects_unknown_key_and_newline
 test_sensitive_values_are_only_summarized
 test_load_config_environment_is_allowlisted
 test_new_source_configuration_round_trips
+test_required_sources_round_trip
 
 printf 'ok - %s assertions passed\n' "$PASS_COUNT"

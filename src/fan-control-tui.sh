@@ -11,7 +11,7 @@ CONTROLLER_SCRIPT="${SCRIPT_DIR}/FanControlWithEsxiSmart.sh"
 CONFIG_KEYS=(
     IDRAC_IP IDRAC_ID IDRAC_PASSWORD IPMI_INTERFACE IPMI_TIMEOUT IPMI_RETRIES
     OPERATION_MODE CHECK_INTERVAL COMMAND_TIMEOUT DRY_RUN RESTORE_AUTO_ON_EXIT
-    TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET
+    TEMPERATURE_SOURCES REQUIRED_TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET
     IDRAC_SENSOR_INCLUDE_REGEX IDRAC_SENSOR_EXCLUDE_REGEX
     ESXI_HOST ESXI_USERNAME ESXI_PASSWORD ESXI_SSH_KEY ESXI_SSH_PORT
     SSH_CONNECT_TIMEOUT SSH_STRICT_HOST_KEY_CHECKING DRIVE_DEVICE
@@ -333,6 +333,7 @@ select_sources() {
 
     config_set TEMPERATURE_SOURCES "$sources"
     config_set WITH_GPU_TEMP "false"
+    prompt_value REQUIRED_TEMPERATURE_SOURCES "Required sources, comma-separated (- clears the list)"
     if [[ ",$sources," == *,gpu,* ]]; then
         prompt_integer GPU_TEMP_OFFSET "GPU temperature offset (C)" 0 120
     fi
@@ -411,7 +412,7 @@ configure_safety() {
     prompt_integer HYSTERESIS "Downshift hysteresis (C; stepwise mode only)" 0 30
     prompt_integer CHECK_INTERVAL "Automatic check interval (seconds)" 1 86400
     prompt_integer COMMAND_TIMEOUT "External command timeout (seconds)" 1 300
-    prompt_boolean FAILSAFE_ON_ERROR "Apply fail-safe if every source fails"
+    prompt_boolean FAILSAFE_ON_ERROR "Apply fail-safe if a required source fails or no readings are usable"
     prompt_integer FAILSAFE_FAN_SPEED "Fail-safe fan speed (%)" 1 100
     prompt_boolean RESTORE_AUTO_ON_EXIT "Restore Dell automatic control on exit"
 
@@ -469,6 +470,7 @@ show_config() {
     printf '%sEffective setup (secrets redacted)%s\n\n' "$COLOR_BLUE" "$COLOR_RESET"
     printf '  %-28s %s\n' "Mode" "$(config_get OPERATION_MODE 2>/dev/null || true)"
     printf '  %-28s %s\n' "Sources" "$(config_get TEMPERATURE_SOURCES 2>/dev/null || true)"
+    printf '  %-28s %s\n' "Required sources" "$(config_get REQUIRED_TEMPERATURE_SOURCES 2>/dev/null || true)"
     printf '  %-28s %s@%s\n' "iDRAC" "$(config_get IDRAC_ID 2>/dev/null || true)" "$(config_get IDRAC_IP 2>/dev/null || true)"
     printf '  %-28s %s\n' "iDRAC password" "$(masked_state "$idrac_password")"
     printf '  %-28s %s@%s:%s\n' "ESXi" "$(config_get ESXI_USERNAME 2>/dev/null || true)" "$(config_get ESXI_HOST 2>/dev/null || true)" "$(config_get ESXI_SSH_PORT 2>/dev/null || true)"
@@ -507,7 +509,7 @@ run_controller() {
     if command -v docker >/dev/null 2>&1 \
         && docker compose version >/dev/null 2>&1 \
         && docker info >/dev/null 2>&1; then
-        docker compose -f "${ROOT_DIR}/docker-compose.yml" run --rm --no-deps \
+        docker compose --project-directory "$ROOT_DIR" run --rm --no-deps \
             --env-from-file "$CONFIG_FILE" \
             --volume "${CONTROLLER_SCRIPT}:/usr/local/bin/fan-control-dev.sh:ro" \
             --entrypoint /usr/local/bin/fan-control-dev.sh \
@@ -566,7 +568,8 @@ main_menu() {
             0)
                 header
                 notice "Saved ${CONFIG_FILE} with mode 600."
-                printf 'Next: make validate && docker compose up -d\n'
+                printf 'Next: docker compose run --rm idrac-fan-control diagnose\n'
+                printf 'See README for the supervised fan test and startup steps.\n'
                 return 0
                 ;;
             *) warning "Choose a number from 0 to 11."; pause_screen ;;
