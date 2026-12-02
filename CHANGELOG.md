@@ -11,6 +11,7 @@
 
 1. Keep the known-good image and matching configuration for rollback. Stop the old controller and confirm that Dell automatic fan control has resumed on the original iDRAC.
 2. Review the current template and select your temperature sources explicitly. A mounted `/config/.env` supplies settings by default in the image. Existing Compose `env_file` or explicit environment variables take precedence.
+   If you monitored NVMe with ESXi's local `esxcli` in v2.0.1, keep `DRIVE_DEVICE`, set `TEMPERATURE_SOURCES=esxi`, and configure `ESXI_HOST` and SSH authentication for v3. [ESXi source settings](docs/TEMPERATURE_SOURCES.md#built-in-sources)
 3. Check thresholds and duties on your hardware. The template uses 65/70/75/80°C, 30/30/40/50/60% from idle to critical, and a 70% fail-safe duty. Interpolation is on by default. Set `FAN_SPEED_INTERPOLATION=false` for stepwise control with downshift hysteresis.
 4. Run `validate` and `diagnose` with the selected image, verify fan writes and restoration under supervision, and observe the first automatic cycles. [Upgrade and rollback](USAGE_GUIDE.md#升級與回復)
 
