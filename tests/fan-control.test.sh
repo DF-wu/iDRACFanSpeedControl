@@ -125,6 +125,26 @@ test_esxi_password_is_not_in_process_arguments() {
     pass
 }
 
+test_ssh_uses_configured_host_keys() (
+    local dir output
+    dir="$(mktemp -d)"
+    trap 'rm -rf -- "$dir"' EXIT
+    SSH_STRICT_HOST_KEY_CHECKING=yes
+    SSH_KNOWN_HOSTS_FILE="$dir/known_hosts"
+    touch "$SSH_KNOWN_HOSTS_FILE"
+    timeout() { printf '%s\n' "$@"; }
+
+    output="$(run_ssh_command 'remote GPU' gpu.test monitor '' '' 22 'nvidia-smi')"
+    assert_contains "StrictHostKeyChecking=yes" "$output" "requires the configured host key"
+    assert_contains "UserKnownHostsFile=\"$SSH_KNOWN_HOSTS_FILE\"" "$output" "uses the mounted host-key file"
+    rm -- "$SSH_KNOWN_HOSTS_FILE"
+    if run_ssh_command 'remote GPU' gpu.test monitor '' '' 22 'nvidia-smi' >/dev/null 2>&1; then
+        fail "an unavailable host-key file must fail before running SSH"
+    fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_temperature_levels() {
     FAN_SPEED_INTERPOLATION=false
     TEMP_LOW=65
@@ -252,6 +272,81 @@ test_remote_gpu_source_collects_multiple_hosts() {
     assert_contains $'remote_gpu\tgpu-vm-1/gpu0\t81' "$output" "labels a remote GPU with its VM"
     assert_contains $'remote_gpu\tgpu-vm-2/gpu1\t70' "$output" "collects every configured remote GPU VM"
 }
+
+test_local_gpu_selection_excludes_unselected_temperatures() (
+    local chosen='GPU-11111111-1111-1111-1111-111111111111'
+    local other='GPU-22222222-2222-2222-2222-222222222222'
+    local decision selected_missing=false
+    TEMPERATURE_SOURCES=gpu
+    WITH_GPU_TEMP=false REQUIRED_TEMPERATURE_SOURCES=gpu GPU_TEMP_OFFSET=15
+    GPU_DEVICES="$chosen"
+    timeout() { shift; "$@"; }
+    nvidia-smi() {
+        case "$1" in
+            --query-gpu=index,uuid,temperature.gpu,name)
+                if [[ "$selected_missing" == false ]]; then printf '2, %s, 71, GPU Model, edition\n' "$chosen"; fi
+                printf '0, %s, 99, Hot GPU\n' "$other"
+                ;;
+            --query-gpu=index,temperature.gpu)
+                printf '2, 71\n0, 99\n'
+                ;;
+            *) return 1 ;;
+        esac
+    }
+
+    assert_eq "$chosen"$'\t2\t71\tGPU Model, edition\n'"$other"$'\t0\t99\tHot GPU' \
+        "$(discover_local_gpus)" "lists NVIDIA UUID, index, raw temperature, and model"
+    decision="$(get_decision_temperature)"
+    assert_contains $'56\t' "$decision" "bases the decision on the chosen GPU and configured offset"
+    assert_contains "gpu:gpu2=71C" "$decision" "retains the existing GPU index in reading labels"
+    selected_missing=true
+    if get_decision_temperature >/dev/null 2>&1; then
+        fail "an unselected local GPU must not replace a missing selected GPU"
+    fi
+    pass
+    GPU_DEVICES=""
+    assert_eq $'gpu\tgpu2\t71\ngpu\tgpu0\t99' "$(get_gpu_temperatures)" "an empty selection retains the existing all-GPU result"
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_remote_gpu_selection_uses_host_and_uuid() (
+    local chosen='GPU-11111111-1111-1111-1111-111111111111'
+    local other='GPU-22222222-2222-2222-2222-222222222222'
+    local trace output
+    trace="$(mktemp)"
+    trap 'rm -f -- "$trace"' EXIT
+    REMOTE_GPU_HOSTS=gpu-vm-1,gpu-vm-2
+    REMOTE_GPU_DEVICES="gpu-vm-2/$chosen"
+    REMOTE_GPU_SSH_KEY=""
+    run_ssh_command() {
+        assert_contains '--query-gpu=index,uuid,temperature.gpu,name' "$7" "inventory uses a read-only NVIDIA query"
+        printf '%s\n' "$2" >> "$trace"
+        if [[ "$2" == gpu-vm-2 ]]; then
+            printf '3, %s, 68, Selected GPU\n' "$chosen"
+            printf '1, %s, [N/A], Offline GPU\n' "$other"
+        else
+            printf '0, %s, 98, Unselected host GPU\n' "$chosen"
+        fi
+    }
+
+    output="$(discover_remote_gpus)"
+    assert_contains "gpu-vm-1/$chosen"$'\t0\t98\tUnselected host GPU' "$output" "discovery shows GPUs from all configured hosts"
+    assert_contains "gpu-vm-2/$other"$'\t1\tN/A\tOffline GPU' "$output" "discovery shows unavailable temperature explicitly"
+    : > "$trace"
+    assert_eq $'remote_gpu\tgpu-vm-2/gpu3\t68' "$(get_remote_gpu_temperatures)" "remote source obeys both host and GPU UUID"
+    assert_eq gpu-vm-2 "$(cat "$trace")" "queries only selected hosts during control"
+
+    REMOTE_GPU_DEVICES="gpu-vm-2/$other"
+    if get_remote_gpu_temperatures >/dev/null 2>&1; then fail "an unavailable selected remote temperature must fail collection"; fi
+    pass
+    REMOTE_GPU_DEVICES="unknown-host/$chosen"
+    if temperature_source_remote_gpu_validate >/dev/null 2>&1; then fail "unknown GPU host must fail validation"; fi
+    pass
+    GPU_DEVICES='0'
+    if temperature_source_gpu_validate >/dev/null 2>&1; then fail "numeric GPU index must fail UUID validation"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
 
 test_source_specific_adjustment_is_dispatched_through_interface() {
     local decision
@@ -699,6 +794,92 @@ test_control_cycle_interpolation_and_recovery() (
     printf '%s\n' "$PASS_COUNT"
 )
 
+test_required_source_failure_and_recovery() (
+    TEMPERATURE_SOURCES=idrac,linux_disk WITH_GPU_TEMP=false
+    REQUIRED_TEMPERATURE_SOURCES=' Linux_Disk,linux_disk '
+    FAILSAFE_ON_ERROR=true FAILSAFE_FAN_SPEED=100 LAST_SPEED="" LAST_LEVEL=""
+    local disk_temperature=11759
+    get_idrac_temperatures() { printf 'idrac\tInlet\t27\n'; }
+    get_linux_disk_temperatures() { printf 'linux_disk\tnvme1\t%s\n' "$disk_temperature"; }
+    set_fan_speed() { return 0; }
+    control_cycle >/dev/null 2>&1
+    assert_eq failsafe "$LAST_LEVEL" "invalid required source triggers fail-safe even with a cool optional source"
+    disk_temperature=55
+    control_cycle >/dev/null 2>&1
+    assert_eq idle "$LAST_LEVEL" "valid required source recovers control"
+    get_idrac_temperatures() { printf 'idrac\tInlet\t08\n'; }
+    disk_temperature=09
+    assert_contains $'9\t' "$(get_decision_temperature)" "accepts zero-padded decimal readings"
+    REQUIRED_TEMPERATURE_SOURCES=gpu
+    if validate_sources >/dev/null 2>&1; then fail "required source must be configured"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_ipmi_password_stays_out_of_arguments() (
+    DRY_RUN=false IDRAC_PASSWORD='secret with spaces'
+    timeout() {
+        [[ "$IPMI_PASSWORD" == "$IDRAC_PASSWORD" ]] || return 1
+        printf '%s\n' "$@"
+    }
+    local output
+    output="$(run_ipmitool mc info)"
+    assert_contains '-E' "$output" "instructs ipmitool to read the environment"
+    if [[ "$output" == *"$IDRAC_PASSWORD"* ]]; then fail "password is visible in command arguments"; fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_ambiguous_ipmi_writes_reset_applied_speed() (
+    interpolation_test_curve
+    local reading=65 failure='' restores=0 speed_writes=0
+    LAST_SPEED="" LAST_LEVEL=""
+    get_decision_temperature() { printf '%s\tTest sensor\n' "$reading"; }
+    run_ipmitool() {
+        case "$*" in
+            'raw 0x30 0x30 0x01 0x00') [[ "$failure" != enable ]] ;;
+            'raw 0x30 0x30 0x01 0x01') restores=$((restores + 1)) ;;
+            'raw 0x30 0x30 0x02 '*) speed_writes=$((speed_writes + 1)); [[ "$failure" != speed ]] ;;
+            *) return 1 ;;
+        esac
+    }
+    control_cycle >/dev/null 2>&1
+    reading=70 failure=speed
+    if control_cycle >/dev/null 2>&1; then fail "failed speed write must fail cycle"; fi
+    assert_eq '' "$LAST_SPEED" "rollback invalidates cached duty"
+    assert_eq 1 "$restores" "failed speed write attempts restore"
+    reading=65 failure=''
+    control_cycle >/dev/null 2>&1
+    assert_eq 3 "$speed_writes" "previous successful duty is reapplied after rollback"
+    reading=70 failure=enable
+    if control_cycle >/dev/null 2>&1; then fail "failed manual enable must fail cycle"; fi
+    assert_eq '' "$LAST_SPEED" "ambiguous manual enable invalidates cached duty"
+    assert_eq 2 "$restores" "failed manual enable also attempts restore"
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_diagnose_rejects_bad_source_without_refreshing_log() (
+    TEMPERATURE_SOURCES=idrac,linux_disk WITH_GPU_TEMP=false DRY_RUN=false
+    LOG_DIR="$(mktemp -d)"
+    trap 'rm -rf "$LOG_DIR"' EXIT
+    printf 'previous cycle\n' > "$LOG_DIR/$LOG_FILE"
+    touch -d @1 "$LOG_DIR/$LOG_FILE"
+    local output
+    run_ipmitool() { [[ "$*" == 'mc info' ]]; }
+    get_idrac_temperatures() { printf 'idrac\tInlet\t27\n'; }
+    get_linux_disk_temperatures() { printf 'linux_disk\tnvme1\t11759\n'; }
+    if output="$(diagnose_mode 2>/dev/null)"; then
+        fail "diagnose must fail when a configured source has only implausible readings"
+    fi
+    assert_contains '[FAIL] source:linux_disk' "$output" "diagnose identifies unusable source"
+    assert_eq 1 "$(stat -c '%Y' "$LOG_DIR/$LOG_FILE")" "diagnose preserves the health log timestamp"
+    DRY_RUN=true
+    run_ipmitool() { fail "dry-run diagnostics must skip the iDRAC login probe"; }
+    output="$(diagnose_mode 2>/dev/null)" || true
+    assert_contains '[SKIP] iDRAC/IPMI' "$output" "dry-run diagnostics show the skipped connection check"
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_diagnose_interpolation_modes() (
     interpolation_test_curve
     OPERATION_MODE=auto TEMPERATURE_SOURCES=idrac WITH_GPU_TEMP=false DRY_RUN=false
@@ -721,6 +902,12 @@ test_diagnose_interpolation_modes() (
     printf '%s\n' "$PASS_COUNT"
 )
 
+run_isolated_test test_required_source_failure_and_recovery
+run_isolated_test test_local_gpu_selection_excludes_unselected_temperatures
+run_isolated_test test_remote_gpu_selection_uses_host_and_uuid
+run_isolated_test test_ipmi_password_stays_out_of_arguments
+run_isolated_test test_ambiguous_ipmi_writes_reset_applied_speed
+run_isolated_test test_diagnose_rejects_bad_source_without_refreshing_log
 run_isolated_test test_diagnose_interpolation_modes
 test_interpolation_enabled_by_default
 run_isolated_test test_interpolation_anchors_rounding_and_bounds
@@ -733,6 +920,7 @@ test_hex_formatting
 test_fan_speed_failure_restores_automatic_control
 test_remote_quote_handles_single_quotes
 test_esxi_password_is_not_in_process_arguments
+run_isolated_test test_ssh_uses_configured_host_keys
 test_temperature_levels
 test_hysteresis_only_delays_downshift
 test_idrac_sensor_parsing
