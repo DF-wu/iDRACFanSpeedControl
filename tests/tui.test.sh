@@ -65,6 +65,27 @@ test_config_set_does_not_duplicate_keys() {
     assert_eq "192.0.2.56" "$(config_get IDRAC_IP)" "returns the newest value"
 }
 
+test_config_preserves_file_on_write_failure() {
+    local before
+    before="$(cat "$CONFIG_FILE")"
+    if (
+        printf() {
+            if [[ "$1" == '%s\n' && "${2:-}" == '# Copy this file to .env'* ]]; then
+                return 1
+            fi
+            builtin printf "$@"
+        }
+        config_set IDRAC_IP idrac-write-failure.test
+    ); then
+        fail "a failed config write must fail the save"
+    fi
+    assert_eq "$before" "$(cat "$CONFIG_FILE")" "failed write preserves the original config"
+    if compgen -G "$CONFIG_FILE.tmp.*" >/dev/null; then
+        fail "failed save must remove the temporary config"
+    fi
+    pass
+}
+
 test_config_rejects_unknown_key_and_newline() {
     if config_set UNKNOWN_KEY value >/dev/null 2>&1; then
         fail "rejects an unknown key"
@@ -214,6 +235,7 @@ test_interpolation_round_trip
 
 test_config_round_trip_and_preserves_comments
 test_config_set_does_not_duplicate_keys
+test_config_preserves_file_on_write_failure
 test_config_rejects_unknown_key_and_newline
 test_sensitive_values_are_only_summarized
 test_load_config_environment_is_allowlisted

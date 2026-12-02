@@ -55,7 +55,7 @@ encode_env_value() {
     fi
 }
 
-config_set() {
+config_set() (
     local key="$1"
     local value="$2"
     local encoded
@@ -72,25 +72,26 @@ config_set() {
         return 2
     }
 
-    encoded="$(encode_env_value "$value")"
-    tmp_file="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")"
+    encoded="$(encode_env_value "$value")" || return 1
+    tmp_file="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")" || return 1
+    trap 'rm -f -- "$tmp_file"' EXIT
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         if [[ "$line" == "${key}="* ]]; then
-            printf '%s=%s\n' "$key" "$encoded" >> "$tmp_file"
+            printf '%s=%s\n' "$key" "$encoded" >> "$tmp_file" || return 1
             found=true
         else
-            printf '%s\n' "$line" >> "$tmp_file"
+            printf '%s\n' "$line" >> "$tmp_file" || return 1
         fi
-    done < "$CONFIG_FILE"
+    done < "$CONFIG_FILE" || return 1
 
     if [[ "$found" != "true" ]]; then
-        printf '\n%s=%s\n' "$key" "$encoded" >> "$tmp_file"
+        printf '\n%s=%s\n' "$key" "$encoded" >> "$tmp_file" || return 1
     fi
 
-    chmod 600 "$tmp_file"
-    mv -f "$tmp_file" "$CONFIG_FILE"
-}
+    chmod 600 "$tmp_file" || return 1
+    mv -fT -- "$tmp_file" "$CONFIG_FILE"
+)
 
 initialize_config() {
     local config_dir
@@ -227,8 +228,8 @@ prompt_boolean() {
         IFS= read -r value || return 1
         [[ -z "$value" ]] && value="$current"
         case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
-            y|yes|true|1|on) config_set "$key" "true"; return 0 ;;
-            n|no|false|0|off) config_set "$key" "false"; return 0 ;;
+            y|yes|true|1|on) config_set "$key" "true"; return $? ;;
+            n|no|false|0|off) config_set "$key" "false"; return $? ;;
             *) warning "Answer yes or no." ;;
         esac
     done
