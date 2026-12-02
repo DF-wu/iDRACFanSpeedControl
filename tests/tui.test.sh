@@ -43,6 +43,16 @@ assert_contains() {
 
 initialize_config
 
+test_numeric_prompt_uses_bounded_decimal() {
+    local CONFIG_FILE="${TMP_DIR}/decimal.env"
+    cp -- "$FAN_CONTROL_CONFIG" "$CONFIG_FILE"
+
+    prompt_integer FAN_SPEED_IDLE 'Idle fan speed' 1 100 <<< $'18446744073709551624\n08' >/dev/null
+    assert_eq 8 "$(config_get FAN_SPEED_IDLE)" "numeric prompt rejects overflow and saves 08 as decimal"
+    prompt_integer FAN_SPEED_IDLE 'Idle fan speed' 1 100 <<< '040' >/dev/null
+    assert_eq 40 "$(config_get FAN_SPEED_IDLE)" "numeric prompt saves 040 as decimal"
+}
+
 test_config_round_trip_and_preserves_comments() {
     local value
     local raw
@@ -229,6 +239,7 @@ test_legacy_config_defaults_to_interpolation() {
     assert_eq true "$(config_get FAN_SPEED_INTERPOLATION)" "blank TUI input applies default to existing env files"
 }
 
+test_numeric_prompt_uses_bounded_decimal
 test_legacy_config_defaults_to_interpolation
 
 test_interpolation_round_trip

@@ -57,7 +57,7 @@ docker run --rm -it ghcr.io/df-wu/idrac-fan-control:latest monitor --demo
    docker logs -f idrac-fan-control
    ~~~
 
-   按 Ctrl+C 可離開日誌畫面。
+   按 Ctrl+C 可離開日誌畫面。用 `docker ps --filter name=idrac-fan-control` 查看容器健康狀態。自動控制成功完成一輪後會顯示健康，保護轉速的週期也算在內。感測器異常請看日誌，實際風扇 RPM 請在 iDRAC 查看。 [服務狀態](USAGE_GUIDE.md#查看服務狀態)
 
 ## 監看或停止控制器
 
