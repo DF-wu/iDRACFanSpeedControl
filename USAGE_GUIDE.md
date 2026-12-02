@@ -152,7 +152,7 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 
 2. 從 GitHub Container Registry 拉取新映像。原有 Compose 服務可沿用環境檔、日誌和裝置掛載。使用支援 `IDRAC_FAN_CONTROL_IMAGE` 的 Compose 範本時設定此變數，其他範本修改服務 `image:`。 [映像版本](https://github.com/DF-wu/iDRACFanSpeedControl/pkgs/container/idrac-fan-control)
 3. 用新映像執行 `validate`、`diagnose`。停止舊服務並確認風扇已交還 Dell，再以新映像啟動控制器。Compose 執行 `docker compose up -d`。直接使用 Docker 時，先移除已停止的舊容器，再用原有掛載與參數執行 `docker run`。
-4. 回復時先停掉新版並還原 Dell 自動控制。改回原本的映像與設定，完成診斷再重新啟動。
+4. 回復時先停掉新版並還原 Dell 自動控制。改回原本的映像與設定。若該映像支援 `validate` 和 `diagnose`，先執行這兩項檢查再啟動。回復到 v2.0.1 時，先從 iDRAC Web UI 確認可讀取感測器，再依原有部署方式啟動並監看。v2.0.1 依 `OPERATION_MODE` 決定行為，傳入 `diagnose` 也可能立即套用風扇設定。
 
 長時間運行時，請用主機的日誌輪替機制管理 `logs/fan_control.log` 容量。
 
