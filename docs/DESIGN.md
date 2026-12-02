@@ -20,7 +20,7 @@ Dell documents firmware-managed thermal settings, including fan speed offsets. T
 2. Each required source must contribute at least one usable reading per cycle. The check covers sources such as `linux_disk` as a group. A failed disk alongside a readable disk still yields a source reading.
 3. The highest adjusted reading selects the curve duty. Missing required readings or a complete loss of usable readings selects the fail-safe duty when enabled. The required list defaults to empty for existing configurations.
 4. The controller sends IPMI writes when its cached duty differs from the target. A failure in either the manual-enable or duty write triggers an attempt to restore Dell automatic mode and clears the cache. The next successful cycle applies its duty again, including when the decision returns to the last successful value.
-5. The control log records completed normal and fail-safe cycles. Docker health evaluates log freshness and configuration. Confirm the actual fan mode and RPM on the iDRAC when commissioning or investigating cooling behavior.
+5. The control log records completed normal and fail-safe cycles for the dashboard. Docker health checks that the current automatic controller has completed a successful cycle within the configured freshness window. A successful fail-safe cycle counts. Confirm the actual fan mode and RPM on the iDRAC when commissioning or investigating cooling behavior.
 
 ## Shutdown and deployment
 

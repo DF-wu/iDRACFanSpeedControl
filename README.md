@@ -57,7 +57,7 @@ Use a Linux Docker host that can reach iDRAC over UDP 623. Enable **IPMI over LA
    docker logs -f idrac-fan-control
    ~~~
 
-   Press Ctrl+C to exit the log viewer.
+   Press Ctrl+C to exit the log viewer. `docker ps --filter name=idrac-fan-control` shows the container's health. It becomes healthy after a successful automatic cycle, which can include a fail-safe cycle. Check the logs for sensor failures and iDRAC for actual fan RPM. [Service health](USAGE_GUIDE.md#查看服務狀態)
 
 ## Watch or stop the controller
 

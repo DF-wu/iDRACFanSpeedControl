@@ -81,6 +81,52 @@ test_hex_formatting() {
     assert_eq "05" "$(fan_speed_to_hex 5)" "pads single digit fan speeds for IPMI raw command"
 }
 
+test_padded_decimal_config_applies_expected_duty() (
+    local reading=7
+    local -a commands=()
+    TEMPERATURE_SOURCES=idrac WITH_GPU_TEMP=false DRY_RUN=true
+    TEMP_LOW=010 TEMP_MEDIUM=020 TEMP_HIGH=030 TEMP_CRITICAL=040
+    FAN_SPEED_IDLE=08 FAN_SPEED_LOW=020 FAN_SPEED_MEDIUM=030
+    FAN_SPEED_HIGH=040 FAN_SPEED_CRITICAL=060 FAILSAFE_FAN_SPEED=070
+    FAN_SPEED_INTERPOLATION=true
+    LOG_DIR="$(mktemp -d)"
+    trap 'rm -rf -- "$LOG_DIR"' EXIT
+    run_ipmitool() { commands+=("$*"); }
+    get_decision_temperature() { printf '%s\tmock sensor\n' "$reading"; }
+
+    validate_config auto || fail "padded decimal temperatures and speeds should pass validation"
+    control_cycle >/dev/null 2>&1 || fail "padded idle duty should reach the controller"
+    assert_eq "raw 0x30 0x30 0x02 0xff 0x08" "${commands[1]}" "applies padded 08 as decimal 8 percent"
+    assert_contains 'fan=8%' "$(cat "$LOG_DIR/$LOG_FILE")" "records the normalized duty"
+    reading=30
+    control_cycle >/dev/null 2>&1 || fail "padded high threshold should reach the controller"
+    assert_eq "raw 0x30 0x30 0x02 0xff 0x28" "${commands[3]}" "applies padded 040 as decimal 40 percent"
+
+    FAN_SPEED_LOW=18446744073709551624
+    if validate_config auto >/dev/null 2>&1; then
+        fail "overflowing fan duty must fail automatic configuration validation"
+    fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
+test_invalid_duty_never_sends_ipmi_commands() (
+    local speed calls=0
+    run_ipmitool() { calls=$((calls + 1)); }
+
+    for speed in 0 101 18446744073709551624; do
+        if manual_mode "$speed" >/dev/null 2>&1; then
+            fail "manual duty $speed must fail before writing to iDRAC"
+        fi
+    done
+    fan_speed_to_hex() { return 1; }
+    if manual_mode 30 >/dev/null 2>&1; then
+        fail "failed duty conversion must stop operation"
+    fi
+    assert_eq 0 "$calls" "invalid duty and conversion failure send no IPMI commands"
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_fan_speed_failure_restores_automatic_control() {
     local -a commands=()
     local original_run_ipmitool
@@ -251,6 +297,13 @@ test_smartctl_json_parser_supports_nvme_and_generic_temperature() {
 
     assert_eq "73" "$(parse_smartctl_temperature <<< '{"temperature":{"current":73},"nvme_smart_health_information_log":{"temperature":73}}')" "parses generic smartctl temperature.current"
     assert_eq "61" "$(parse_smartctl_temperature <<< '{"nvme_smart_health_information_log":{"temperature":61}}')" "parses the NVMe health log fallback"
+    assert_eq "49" "$(parse_smartctl_temperature <<< '{"temperature":{"current":11759},"nvme_smart_health_information_log":{"temperature":"49"}}')" "skips an implausible generic value before selecting the NVMe candidate"
+    assert_eq "45" "$(parse_smartctl_temperature <<< '{"ata_smart_attributes":{"table":[{"name":"Temperature_Celsius","raw":{"value":11759}},{"name":"Airflow_Temperature_Cel","raw":{"value":45}}]}}')" "skips packed ATA values and keeps a plausible reading"
+    assert_eq "0" "$(parse_smartctl_temperature <<< '{"temperature":{"current":0}}')" "accepts a genuine zero degree reading"
+    if parse_smartctl_temperature <<< '{"temperature":{"current":150.4},"nvme_smart_health_information_log":{"temperature":-21}}' >/dev/null; then
+        fail "SMART must reject all implausible values before rounding"
+    fi
+    pass
 }
 
 test_remote_gpu_source_collects_multiple_hosts() {
@@ -597,31 +650,38 @@ test_config_output_redacts_credentials() {
     pass
 }
 
-test_healthcheck_checks_control_loop_freshness() {
+test_healthcheck_checks_current_control_loop() {
     local temp_dir
 
     temp_dir="$(mktemp -d)"
     (
-        OPERATION_MODE=auto
+        local controller_pid="$BASHPID" identity state_path now
+        OPERATION_MODE=manual
         LOG_DIR="$temp_dir"
         LOG_FILE=fan_control.log
-        CHECK_INTERVAL=60
-        COMMAND_TIMEOUT=20
-        HEALTHCHECK_MAX_AGE=10
-        printf 'recent control cycle\n' > "${temp_dir}/fan_control.log"
-        healthcheck_mode
-    ) || fail "healthcheck should accept a recent control cycle"
+        state_path="${LOG_DIR}/${LOG_FILE}.health"
 
-    (
-        OPERATION_MODE=auto
-        LOG_DIR="$temp_dir"
-        LOG_FILE=fan_control.log
-        CHECK_INTERVAL=1
-        COMMAND_TIMEOUT=1
-        HEALTHCHECK_MAX_AGE=1
-        touch -d @1 "${temp_dir}/fan_control.log"
-        healthcheck_mode >/dev/null 2>&1
-    ) && fail "healthcheck should reject a stale control cycle"
+        printf 'recent control cycle\n' > "${temp_dir}/fan_control.log"
+        if healthcheck_mode >/dev/null 2>&1; then fail "healthcheck accepted ordinary log text"; fi
+
+        identity="$(controller_process_identity "$controller_pid")" || fail "fixture could not identify its process"
+        write_health_state "$controller_pid" "$identity" 10 || fail "fixture could not write the health state"
+        rm -f "${temp_dir}/fan_control.log"
+        healthcheck_mode || fail "healthcheck should accept a recent completed auto cycle after log rotation"
+
+        printf '\n' >> "$state_path"
+        if healthcheck_mode >/dev/null 2>&1; then fail "healthcheck accepted multiple state records"; fi
+
+        printf 'malformed state\n' > "$state_path"
+        if healthcheck_mode >/dev/null 2>&1; then fail "healthcheck accepted malformed state"; fi
+
+        now="$(monotonic_seconds)" || fail "fixture could not read monotonic time"
+        printf '%s %s %s 10\n' "$controller_pid" "$identity" "$((now + 60))" > "$state_path"
+        if healthcheck_mode >/dev/null 2>&1; then fail "healthcheck accepted a future completion"; fi
+
+        printf '%s %s %s 10\n' "$controller_pid" "different-controller" "$now" > "$state_path"
+        if healthcheck_mode >/dev/null 2>&1; then fail "healthcheck accepted a different controller"; fi
+    ) || fail "healthcheck should verify the current controller state"
     rm -rf "$temp_dir"
     pass
 }
@@ -902,6 +962,8 @@ test_diagnose_interpolation_modes() (
     printf '%s\n' "$PASS_COUNT"
 )
 
+run_isolated_test test_padded_decimal_config_applies_expected_duty
+run_isolated_test test_invalid_duty_never_sends_ipmi_commands
 run_isolated_test test_required_source_failure_and_recovery
 run_isolated_test test_local_gpu_selection_excludes_unselected_temperatures
 run_isolated_test test_remote_gpu_selection_uses_host_and_uuid
@@ -942,7 +1004,7 @@ test_validate_rejects_invalid_log_level_and_regex
 test_restore_only_requires_ipmi_configuration
 test_calculate_decision_temperature_accepts_precollected_readings
 test_config_output_redacts_credentials
-test_healthcheck_checks_control_loop_freshness
+test_healthcheck_checks_current_control_loop
 test_diagnose_reports_read_only_source_and_preview
 
 printf 'ok - %s assertions passed\n' "$PASS_COUNT"
