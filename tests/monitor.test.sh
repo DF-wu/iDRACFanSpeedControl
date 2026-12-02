@@ -82,6 +82,12 @@ snapshot_output="$(snapshot "$log_file")"
 assert_line "Stale (Normal)" "$snapshot_output"
 assert_contains "34%" "$snapshot_output"
 
+touch -d '2 minutes ago' "$log_file"
+snapshot_output="$(HEALTHCHECK_MAX_AGE=00000060 snapshot "$log_file")"
+assert_line "Stale (Normal)" "$snapshot_output"
+snapshot_output="$(HEALTHCHECK_MAX_AGE=0 CHECK_INTERVAL=00000008 COMMAND_TIMEOUT=20 snapshot "$log_file")"
+assert_line "Stale (Normal)" "$snapshot_output"
+
 touch -d 'tomorrow' "$log_file"
 snapshot_output="$(snapshot "$log_file")"
 assert_line "Normal" "$snapshot_output"

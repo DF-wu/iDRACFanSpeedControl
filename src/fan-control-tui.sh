@@ -205,7 +205,7 @@ prompt_integer() {
         printf '%s (%s-%s) [%s]: ' "$label" "$minimum" "$maximum" "${current:-empty}"
         IFS= read -r value || return 1
         [[ -z "$value" ]] && value="$current"
-        if [[ "$value" =~ ^[0-9]+$ ]] && (( value >= minimum && value <= maximum )); then
+        if value="$(with_setup_config decimal_in_range "$value" "$minimum" "$maximum")"; then
             config_set "$key" "$value"
             return $?
         fi
