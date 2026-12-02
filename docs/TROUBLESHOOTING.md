@@ -1,74 +1,115 @@
-# Troubleshooting
+# iDRAC Fan Control 故障排除
 
-If cooling or the current fan state is uncertain, follow [stop and restore](../USAGE_GUIDE.md#stop-and-restore-dell-automatic-control) first:
+溫度或轉速異常時，先在 iDRAC Web UI 或實體主控台查看機器。停止持續控制的服務，再交還 Dell 自動控制。
 
-```bash
-docker compose stop --timeout 90
-docker compose run --rm --no-deps -e DRY_RUN=false idrac-fan-control restore
-```
+~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
+docker stop idrac-fan-control
+docker run --rm --network host -e DRY_RUN=false \
+  -v "$PWD/config:/config:ro" "$image" restore
+~~~
 
-Confirm firmware automatic control in iDRAC. Keep the controller stopped while diagnosing. Exit restoration is best-effort and may not execute before Docker force-kills a process blocked in a foreground query/sleep.
+從原安裝目錄執行。如果啟動後改過 iDRAC 位址或帳密，請改用保留的原設定，或從原伺服器的 iDRAC Web UI 還原。Compose 用戶請沿用當時的專案設定。 [復原指令](../USAGE_GUIDE.md#停止與緊急復原)
 
-## Collect evidence without changing fans
+確認 Dell 自動控制已恢復。若連線中斷，先恢復管理網路或從機器端處理。TrueNAS Apps 請依 [TrueNAS 復原流程](TRUENAS.md#stop-restore-or-change-image-versions)停止 App 後重試還原。
 
-```bash
-docker compose run --rm --no-deps idrac-fan-control config
-make validate
-docker compose run --rm --no-deps idrac-fan-control diagnose
-docker compose ps
-docker logs --tail 200 idrac-fan-control
-tail -n 200 logs/fan_control.log
-```
+## 先看這些輸出
 
-Set `LOG_LEVEL=DEBUG` in `.env` and rerun one-off diagnostics for command stages and source details. Recreate the service to apply environment changes when it is safe to restart. `diagnose` never sends fan raw commands, but it performs real read queries and creates/touches the log path. `DRY_RUN` suppresses only IPMI, so it is not a way to run arbitrary configured sources offline.
+~~~bash
+docker run --rm --network host -v "$PWD/config:/config:ro" "$image" config
+docker run --rm --network host -v "$PWD/config:/config:ro" "$image" validate
+docker run --rm --network host -v "$PWD/config:/config:ro" \
+  -v "$PWD/logs:/var/log/fan-control" "$image" diagnose
+docker logs --tail 100 idrac-fan-control
+tail -n 100 logs/fan_control.log
+~~~
 
-The config summary redacts passwords; still remove hostnames, addresses, service tags, and device identifiers before sharing. Never attach `.env` or private keys.
+`config` 顯示設定摘要，`validate` 檢查所選運作模式的格式與依賴，`diagnose` 則實際讀取溫度來源並預覽曲線。如果要看到命令階段和來源細節，在 `.env` 暫時設 `LOG_LEVEL=DEBUG` 再重跑診斷。
 
-## Symptoms and checks
+| 症狀 | 檢查方式 |
+| --- | --- |
+| 設定提示缺少值或使用佔位值 | 確認掛載的 `config/.env` 由精靈儲存，再檢查 `IDRAC_IP`、`IDRAC_ID`、`IDRAC_PASSWORD` 及所選來源的設定。照 [.env.example](../.env.example) 查閱各欄位用途。 |
+| iDRAC/IPMI 顯示 FAIL | 確認 IPMI over LAN 已開啟、UDP 623 可達、帳密正確。查看下方 IPMI 檢查。 |
+| iDRAC/IPMI 顯示 SKIP，診斷以非零結束 | `DRY_RUN=true` 會略過實際 IPMI 探測。將它設為 `false` 並重跑 `diagnose` 以驗證連線。 |
+| iDRAC 能讀取但風扇寫入被拒絕 | 確認帳號權限、機型和韌體是否支援 OEM 風扇指令。依快速開始的步驟執行受監督的手動測試與還原。 |
+| 溫度來源顯示 FAIL | 來源沒有可用讀值。逐項查感測器過濾、裝置掛載、SSH 或 GPU 依賴。 |
+| 出現 `failsafe` | 目前所有讀值都無效，或設定的必要來源缺少有效讀值。比對容器警告並修復來源。 |
+| 容器顯示 `unhealthy` | 確認自動控制是否持續寫入週期紀錄，並檢查近幾輪有無寫入錯誤、來源逾時或掛載權限問題。 |
+| 容器反覆重啟 | 從 `docker compose logs` 查看啟動時的驗證和權限錯誤。修正後先重新執行 `validate` 與 `diagnose`。 |
+| 停止後仍是手動轉速 | 確認服務已停和 iDRAC 可達。重跑 `restore`，並在 iDRAC 確認還原。 |
 
-| Symptom | Check | Action |
-| --- | --- | --- |
-| Missing `.env` or placeholder validation errors | Root `.env`, selected sources, actual credentials/address | Run `make tui` or copy the template and replace selected-source placeholders. Alternate TUI config paths do not replace the required root `.env` |
-| Local script ignores `.env` | Script reads exported environment only | Use Compose for deployment; the bare script does not load dotenv files |
-| IPMI login or `mc info` fails | IPMI over LAN, routing/firewall, privileges, password, `lanplus` support | Resolve management access first; do not start auto |
-| Fan raw command rejected | Exact model/firmware and OEM command support | Login success does not prove fan-command support. Only one R730xd/iDRAC 8 has historical testing; keep firmware control active on unsupported systems |
-| ESXi has no temperature | SSH, full `DRIVE_DEVICE`, numeric `Drive Temperature` | Check the [ESXi identifier commands](../README.md#finding-the-esxi-drive-identifier) and select a device with usable SMART output |
-| Linux disk has no temperature | Device mapping, permissions, `smartctl -A -j`, JSON fields | Map every selected device and discover its actual host path. Nonzero smartctl health bits alone do not invalidate a usable temperature |
-| Sleeping disk disappears | `LINUX_DISK_NOCHECK=standby` and power state | A sleeping disk may intentionally have no reading; choose always-available sources instead of treating missing data as zero |
-| Local GPU missing | Driver, NVIDIA Container Toolkit, Compose `gpus: all`, `nvidia-smi` | Verify host/container GPU access, then diagnose |
-| Remote GPU fails | Shared SSH identity, key permissions, port, noninteractive PATH | Every host must run the read-only `nvidia-smi` query from [source examples](TEMPERATURE_SOURCES.md). Inspect warnings for each host |
-| SSH host keys fail or are repeatedly relearned | Known-hosts file inside ephemeral containers | Verify fingerprints through a trusted channel and mount known-hosts; avoid disabling verification to hide errors |
-| Source passes despite failed device/VM | Warnings and sensor labels | Multi-target sources pass if any target succeeds. Repair every expected target; the hottest component may be missing |
-| Decision ignores a reading | Raw value, integer parsing, filters, offsets | Raw values outside −20…150°C are rejected. GPU/disk offsets subtract and clamp at zero |
-| All sources fail | Fail-safe settings and `status=failsafe` | Enabled fail-safe applies its configured duty; disabled fail-safe leaves previous fan state with no new cycle record. Restore while fixing sources |
-| Healthy but readings fail | Cycle status and warnings | Fail-safe records keep freshness healthy. Health does not guarantee temperature safety or source completeness |
-| Container unhealthy | Writable log mount, record time, interval/command duration | Repair the loop/source instead of only increasing freshness. Docker does not restart solely on unhealthy |
-| Manual duty changes again | Another controller/container/process | Stop all writers before one-off tests or final restore |
-| Duty remains after once/manual | No exit restoration trap for those commands | Explicitly restore; do not use those commands as restartable service mode |
-| Stop does not restore | Foreground sleep/query, force-kill, lost IPMI | Explicitly stop and restore; verify in iDRAC instead of relying on the trap |
-| Local build has no effect | Compose `image:` | Select `idrac-fan-control:local`; `make docker-build` does not change the deployed image |
-| Edited settings have no effect | Running environment/image vs `.env` | Validate and diagnose, then `docker compose up -d --force-recreate`; restart does not reload environment |
+## 儀表板
 
-## Interpolation and hysteresis
+| 畫面或症狀 | 檢查方式 |
+| --- | --- |
+| `Waiting` | 等第一個控制週期寫入日誌。若已在運行，檢查 `LOG_FILE`、掛載路徑與讀取權限。把正在使用的日誌目錄掛載給儀表板，自訂檔名可用 `monitor --log PATH` 指定容器內的路徑。 |
+| `Stale (Normal)` 或 `Stale (Fail-safe)` | 括號內是最後一筆紀錄的狀態。查看控制器是否仍在更新日誌，並檢查容器日誌中的感測器、IPMI 或寫入錯誤。過期門檻預設為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，由 `HEALTHCHECK_MAX_AGE` 調整。 |
+| `Fail-safe` | 控制器記錄了保護轉速。查看容器日誌是哪個必要來源缺少讀值，或全部來源是否都沒有有效讀值。實際 RPM 可在 iDRAC Web UI 確認。 |
+| 只印一次就退出 | `--once`、`TERM=dumb` 或無互動終端時會輸出單次快照。要持續更新，請在互動終端執行，並省略 `--once` 與 Compose 的 `-T`。 |
+| `Resize terminal` 或圖形字元異常 | 將視窗放大到至少 38 欄、17 列。圖形字元無法正常顯示時，加上 `--ascii`。顏色難以辨識時，在映像名稱前加 Docker 參數 `-e NO_COLOR=1`。 |
+| `Unknown command: setup` 或 `Unknown command: monitor` | 確認映像標籤，用 `docker pull "$image"` 取得已發布版本。 |
 
-`FAN_SPEED_INTERPOLATION=true` is default, including when omitted in old configs. Between low/medium/high/critical anchors it rounds upward, so the same logged level may have different duties. Below `TEMP_LOW`, idle remains separate; distinct idle/low speeds cause a jump at that boundary. At/above critical it clamps to the configured critical duty, which is not necessarily 100%.
+在 TrueNAS 上確認儲存的 Compose 範本與 App 掛載同一份日誌。 [TrueNAS 監看指令](TRUENAS.md#view-the-live-dashboard)
 
-Interpolation ignores `HYSTERESIS`. For the old staircase and downshift-only hysteresis, explicitly set `FAN_SPEED_INTERPOLATION=false`, validate, and recreate. `config` and `diagnose` show the mode and decision preview.
+## 檢查 iDRAC 和感測器
 
-## Logs and health freshness
+查看原始機箱狀態與溫度感測器：
 
-```bash
-ls -ld logs
-ls -l logs/fan_control.log
-docker inspect idrac-fan-control --format '{{json .Mounts}}'
-```
+~~~bash
+docker compose run --rm idrac-fan-control status
+~~~
 
-Default freshness is `CHECK_INTERVAL*3 + COMMAND_TIMEOUT` seconds (200 with defaults). Collection across multiple targets can take longer than one command timeout. Size interval/freshness for measured collection time while keeping fault detection useful. Health uses file modification time; one-off processes or touched files can mask a stale main loop. Check timestamps and cycle status too.
+預設忽略 `no reading`、`disabled` 和 `not readable`。若要挑指定感測器，把實際感測器名稱放進 awk 正規表示式，例如：
 
-See [log retention](../USAGE_GUIDE.md#log-retention) and [upgrade/rollback](../USAGE_GUIDE.md#upgrade-and-rollback).
+~~~dotenv
+IDRAC_SENSOR_INCLUDE_REGEX='^(Inlet Temp|Exhaust Temp|CPU[12] Temp)$'
+~~~
 
-## Reporting an issue
+Include 套用在原始感測器名稱，exclude 套用在轉成小寫的整行。修改後跑 `diagnose`，確認至少一筆讀值有效。
 
-Include model and firmware, image tag/digest and code revision, selected sources, redacted config/diagnose, recent logs, the preceding change, and `make test` results if available. State whether evidence uses mocks or hardware. Exclude credentials, keys, service tags, and public management endpoints.
+`diagnose` 使用 `mc info` 讀取 iDRAC 資訊。從控制器主機的網路檢查 UDP 623 與防火牆規則，並確認帳號與 `IPMI_INTERFACE=lanplus` 設定相符。若讀取成功但 OEM 寫入仍被拒絕，查看機型與韌體相容性，並確認帳號有權寫入。 [Dell iDRAC8 IPMI 設定](https://www.dell.com/support/manuals/en-us/dell-idrac-service-module-2.0/idrac8_ug_pub-v1/ipmi-settings?guid=guid-6e42f563-a981-47b9-8d5a-7f0f9d52c2ef&lang=en-us) · [社群相容性紀錄](https://github.com/tigerblue77/Dell_iDRAC_fan_controller_Docker#requirements)
 
-Documentation last reviewed: November 11, 2026.
+## 檢查 ESXi、磁碟與 GPU
+
+### ESXi NVMe
+
+登入 ESXi 後用唯讀指令確認完整裝置 ID 和 `Drive Temperature` 欄位。
+
+~~~bash
+esxcli storage core device list
+esxcli storage core device smart get -d '完整 DRIVE_DEVICE'
+~~~
+
+使用 SSH key 時，確認此帳號有權執行查詢，且 `ESXI_SSH_KEY` 指向容器內的唯讀掛載路徑，例如 `/run/secrets/esxi_ed25519`。
+
+### Linux 磁碟
+
+先從主機對實際裝置執行唯讀查詢，再確認容器掛載了同一裝置：
+
+~~~bash
+sudo smartctl -A -j /dev/nvme1
+docker compose run --rm --entrypoint sh idrac-fan-control -c 'smartctl -A -j /dev/nvme1'
+~~~
+
+每個 `LINUX_DISK_DEVICES` 路徑都需要對應的 Compose `devices` 映射。SMART 健康狀態可能讓 smartctl 以非零狀態結束，控制器仍會採用 JSON 裡可用的溫度。 [Linux 磁碟來源](TEMPERATURE_SOURCES.md#linux-disk-behavior)
+
+### NVIDIA GPU
+
+本機 GPU 先在主機執行 `nvidia-smi`。若主機成功，檢查容器是否能看見 GPU：
+
+~~~bash
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm \
+  --entrypoint nvidia-smi idrac-fan-control
+~~~
+
+若容器指令失敗，確認主機的 NVIDIA Container Toolkit 與 Docker GPU 設定。使用 `remote_gpu` 時，從控制器網路測試 SSH，並確認帳號在非互動登入時仍可找到 `nvidia-smi`。 [遠端 GPU 設定](TEMPERATURE_SOURCES.md#truenas-cd6-plus-remote-gpu-vms)
+
+## 診斷與健康檢查的差別
+
+`diagnose` 逐一檢查所有啟用來源。只要有一個來源完全沒有有效讀值，這次診斷就會失敗。執行自動控制時，`REQUIRED_TEMPERATURE_SOURCES` 中任一來源失聯會讓該次決策失敗。`FAILSAFE_ON_ERROR=true` 時會使用 `FAILSAFE_FAN_SPEED`。設為 `false` 時會保留先前套用的占空比。多裝置來源的單一裝置失敗會寫警告，至少一筆有效讀值即可滿足該來源。
+
+在 `auto` 模式，健康檢查以 `fan_control.log` 的最近更新時間判斷控制週期是否在運作。完成的 fail-safe 週期也會寫入紀錄。預設最大時間為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，可用 `HEALTHCHECK_MAX_AGE` 調整。從 iDRAC 查看實際溫度與 RPM，並留意日誌中的 `failsafe` 和還原失敗訊息。
+
+## 回報問題
+
+請附伺服器型號、iDRAC 韌體版本、映像版本、`config` 與 `diagnose` 輸出，以及錯誤發生前後的容器日誌。分享之前請遮蔽主機名稱、管理位址和 service tag，並移除憑證與私鑰。

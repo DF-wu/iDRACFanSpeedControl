@@ -13,63 +13,158 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: container-image-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  LOCAL_IMAGE: idrac-fan-control:ci
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      tags: ${{ steps.meta.outputs.tags }}
+      image_id: ${{ steps.built_image.outputs.id }}
+    env:
+      PUBLISH_IMAGE: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Run tests
-        run: make test
+      - name: Normalize image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/idrac-fan-control" >> "$GITHUB_OUTPUT"
 
-      - name: Validate Compose file
-        run: |
-          cp .env.example .env
-          docker compose config >/tmp/compose.yml
-
-  docker:
-    runs-on: ubuntu-latest
-    needs: test
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        env:
+          DOCKER_METADATA_PR_HEAD_SHA: "false"
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Build image for testing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.LOCAL_IMAGE }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Record the image ID
+        id: built_image
+        run: echo "id=$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" >> "$GITHUB_OUTPUT"
+
+      - name: Run controller and deployment scenarios
+        run: make test-image
+
+      - name: Verify Quick Start documentation
+        run: make test-docs
+
+      - name: Validate deployment examples
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
+          docker compose -f deploy/truenas.compose.yml config --no-env-resolution --quiet
+
+      - name: Save the tested image
+        if: env.PUBLISH_IMAGE == 'true'
+        env:
+          TESTED_IMAGE_ID: ${{ steps.built_image.outputs.id }}
+        run: |
+          test "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" = "$TESTED_IMAGE_ID"
+          mkdir -p "$RUNNER_TEMP/tested-image"
+          cd "$RUNNER_TEMP/tested-image"
+          docker image save --output image.tar "$LOCAL_IMAGE"
+          sha256sum image.tar > SHA256SUMS
+
+      - name: Upload the tested image
+        id: upload
+        if: env.PUBLISH_IMAGE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tested-image
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 3
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    env:
+      ARTIFACT_ID: ${{ needs.test.outputs.artifact_id }}
+      IMAGE_TAGS: ${{ needs.test.outputs.tags }}
+      TESTED_IMAGE_ID: ${{ needs.test.outputs.image_id }}
+    steps:
+      - name: Require tested image metadata
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$TESTED_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test -n "$IMAGE_TAGS"
+
+      - name: Download the tested image
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.ARTIFACT_ID }}
+          path: ${{ runner.temp }}/tested-image
+          merge-multiple: true
+
+      - name: Verify and load the tested image
+        working-directory: ${{ runner.temp }}/tested-image
+        run: |
+          sha256sum --check SHA256SUMS
+          docker image load --input image.tar
+          test "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" = "$TESTED_IMAGE_ID"
+
       - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Normalize image name
-        id: image
+      - name: Publish the tested image
         run: |
-          owner="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
-          echo "name=ghcr.io/${owner}/idrac-fan-control" >> "$GITHUB_OUTPUT"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            docker tag "$LOCAL_IMAGE" "$tag"
+            docker push "$tag"
+          done <<< "$IMAGE_TAGS"
 
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ steps.image.outputs.name }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-
-
-      - name: Build image (publish only on pushes to master or release tags)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: ${{ github.event_name == 'push' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Verify each public tag without credentials
+        run: |
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            docker image rm "$tag"
+            docker pull "$tag"
+            test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$TESTED_IMAGE_ID"
+          done <<< "$IMAGE_TAGS"

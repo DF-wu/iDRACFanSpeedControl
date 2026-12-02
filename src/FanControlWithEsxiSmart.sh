@@ -6,6 +6,23 @@ PATH="/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:${PATH}"
 
 PROGRAM_NAME="$(basename "$0")"
 
+if [[ "${BASH_SOURCE[0]}" == "$0" && -n "${FAN_CONTROL_CONFIG:-}" ]]; then
+    case "${1:-}" in
+        setup|help|-h|--help) ;;
+        *)
+            if [[ -e "$FAN_CONTROL_CONFIG" || -L "$FAN_CONTROL_CONFIG" ]]; then
+                if [[ ! -f "$FAN_CONTROL_CONFIG" || ! -r "$FAN_CONTROL_CONFIG" ]]; then
+                    printf 'Configuration must be a readable file: %s\n' "$FAN_CONTROL_CONFIG" >&2
+                    exit 1
+                fi
+                # shellcheck source=fan-control-config.sh
+                source "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-config.sh"
+                CONFIG_FILE="$FAN_CONTROL_CONFIG" load_config_environment environment
+            fi
+            ;;
+    esac
+fi
+
 : "${IDRAC_IP:=}"
 : "${IDRAC_ID:=root}"
 : "${IDRAC_PASSWORD:=}"
@@ -20,6 +37,7 @@ PROGRAM_NAME="$(basename "$0")"
 : "${ESXI_SSH_PORT:=22}"
 : "${SSH_CONNECT_TIMEOUT:=10}"
 : "${SSH_STRICT_HOST_KEY_CHECKING:=accept-new}"
+: "${SSH_KNOWN_HOSTS_FILE:=}"
 : "${DRIVE_DEVICE:=}"
 
 : "${LINUX_DISK_DEVICES:=}"
@@ -27,6 +45,7 @@ PROGRAM_NAME="$(basename "$0")"
 : "${LINUX_DISK_NOCHECK:=never}"
 
 : "${REMOTE_GPU_HOSTS:=}"
+: "${REMOTE_GPU_DEVICES:=}"
 : "${REMOTE_GPU_USERNAME:=root}"
 : "${REMOTE_GPU_PASSWORD:=}"
 : "${REMOTE_GPU_SSH_KEY:=}"
@@ -35,7 +54,9 @@ PROGRAM_NAME="$(basename "$0")"
 
 : "${OPERATION_MODE:=manual}"
 : "${TEMPERATURE_SOURCES:=esxi}"
+: "${REQUIRED_TEMPERATURE_SOURCES:=}"
 : "${WITH_GPU_TEMP:=false}"
+: "${GPU_DEVICES:=}"
 : "${GPU_TEMP_OFFSET:=15}"
 : "${CHECK_INTERVAL:=60}"
 : "${COMMAND_TIMEOUT:=20}"
@@ -68,6 +89,7 @@ PROGRAM_NAME="$(basename "$0")"
 
 readonly TEMPERATURE_SOURCE_INTERFACE_VERSION=1
 readonly TEMPERATURE_SOURCE_IDS="esxi idrac gpu linux_disk remote_gpu"
+readonly NVIDIA_GPU_INVENTORY_QUERY=index,uuid,temperature.gpu,name
 
 LAST_LEVEL=""
 LAST_SPEED=""
@@ -82,6 +104,8 @@ Usage:
   ${PROGRAM_NAME} manual [speed]       Set a manual fan speed percentage
   ${PROGRAM_NAME} restore              Return iDRAC to automatic fan control
   ${PROGRAM_NAME} status               Print iDRAC chassis and temperature status
+  ${PROGRAM_NAME} setup [options]      Configure temperature sources and fan control
+  ${PROGRAM_NAME} monitor [options]    View the control-cycle dashboard
   ${PROGRAM_NAME} validate             Validate local configuration
   ${PROGRAM_NAME} config               Print the effective configuration (secrets redacted)
   ${PROGRAM_NAME} diagnose             Probe every configured dependency without changing fans
@@ -348,6 +372,14 @@ validate_sources() {
         fi
     done
 
+    IFS=',' read -r -a source_list <<< "$(normalize_csv_list "${REQUIRED_TEMPERATURE_SOURCES,,}")"
+    for source in "${source_list[@]}"; do
+        if ! source_enabled_in_list "$source" "$sources"; then
+            log "ERROR" "Required temperature source '${source}' is not enabled in TEMPERATURE_SOURCES"
+            error=1
+        fi
+    done
+
     return "$error"
 }
 
@@ -483,7 +515,7 @@ run_ipmitool() {
     fi
 
     log "DEBUG" "Running IPMI command against ${IDRAC_IP}: ${args[*]}"
-    timeout "$COMMAND_TIMEOUT" env IPMI_PASSWORD="$IDRAC_PASSWORD" \
+    IPMI_PASSWORD="$IDRAC_PASSWORD" timeout "$COMMAND_TIMEOUT" \
         ipmitool -I "$IPMI_INTERFACE" -H "$IDRAC_IP" -U "$IDRAC_ID" -E \
         -N "$IPMI_TIMEOUT" -R "$IPMI_RETRIES" "${args[@]}"
 }
@@ -496,15 +528,17 @@ set_fan_speed() {
     hex_speed="$(fan_speed_to_hex "$fan_speed")"
 
     log "INFO" "Setting fan speed to ${fan_speed}% (0x${hex_speed})"
-    run_ipmitool raw 0x30 0x30 0x01 0x00 || return 1
-    if ! run_ipmitool raw 0x30 0x30 0x02 0xff "0x${hex_speed}"; then
-        log "ERROR" "Fan speed command failed after manual control was enabled; attempting to restore Dell automatic control"
+    if ! run_ipmitool raw 0x30 0x30 0x01 0x00 \
+        || ! run_ipmitool raw 0x30 0x30 0x02 0xff "0x${hex_speed}"; then
+        log "ERROR" "IPMI fan write failed; attempting to restore Dell automatic control"
         restore_auto_control || log "ERROR" "Emergency restore of Dell automatic fan control failed"
         return 1
     fi
 }
 
 restore_auto_control() {
+    LAST_SPEED=""
+    LAST_LEVEL=""
     log "INFO" "Restoring iDRAC automatic fan control"
     run_ipmitool raw 0x30 0x30 0x01 0x01
 }
@@ -522,13 +556,25 @@ run_ssh_command() {
     local key="$5"
     local port="$6"
     local remote_command="$7"
+    local known_hosts
     local ssh_command=(ssh -p "$port" -o "StrictHostKeyChecking=${SSH_STRICT_HOST_KEY_CHECKING}" -o "ConnectTimeout=${SSH_CONNECT_TIMEOUT}")
+
+    if [[ -n "$SSH_KNOWN_HOSTS_FILE" ]]; then
+        if [[ ! -f "$SSH_KNOWN_HOSTS_FILE" || ! -r "$SSH_KNOWN_HOSTS_FILE" ]]; then
+            log "ERROR" "SSH_KNOWN_HOSTS_FILE is not a readable file"
+            return 1
+        fi
+        known_hosts="$(realpath -e -- "$SSH_KNOWN_HOSTS_FILE")" || return 1
+        known_hosts="${known_hosts//\\/\\\\}"
+        known_hosts="${known_hosts//\"/\\\"}"
+        ssh_command+=(-o "UserKnownHostsFile=\"$known_hosts\"")
+    fi
 
     if [[ -n "$key" ]]; then
         ssh_command+=(-i "$key" -o BatchMode=yes)
     fi
 
-    ssh_command+=("${username}@${host}" "$remote_command")
+    ssh_command+=(-- "${username}@${host}" "$remote_command")
     log "DEBUG" "Running ${context} SSH query against ${host}:${port} as ${username}"
 
     if [[ -n "$password" && -z "$key" ]]; then
@@ -625,6 +671,12 @@ get_idrac_temperatures() {
 get_gpu_temperatures() {
     local output
 
+    if [[ -n "$GPU_DEVICES" ]]; then
+        output="$(discover_local_gpus)" || return 1
+        select_gpu_temperatures gpu "$(normalize_csv_list "$GPU_DEVICES")" <<< "$output"
+        return
+    fi
+
     command -v nvidia-smi >/dev/null 2>&1 || return 1
 
     if ! output="$(timeout "$COMMAND_TIMEOUT" nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits)"; then
@@ -652,6 +704,66 @@ parse_nvidia_smi_temperatures() {
     done
 
     return "$found"
+}
+
+is_nvidia_gpu_uuid() {
+    [[ "$1" =~ ^GPU-[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]
+}
+
+parse_nvidia_smi_inventory() {
+    local prefix="$1"
+    local index uuid temp name
+    local found=1
+
+    # The model is the last field and may contain commas.
+    while IFS=',' read -r index uuid temp name; do
+        index="$(trim "$index")"
+        uuid="$(trim "$uuid")"
+        temp="$(trim "$temp")"
+        [[ "$index" =~ ^[0-9]+$ ]] && is_nvidia_gpu_uuid "$uuid" || continue
+        if ! is_integer "$temp"; then temp="N/A"; fi
+        name="$(printf '%s' "$name" | LC_ALL=C tr -cd '\40-\176')"
+        name="$(trim "$name")"
+        printf '%s%s\t%s\t%s\t%s\n' "$prefix" "$uuid" "$index" "$temp" "${name:-NVIDIA GPU}"
+        found=0
+    done
+
+    return "$found"
+}
+
+discover_local_gpus() {
+    local output
+
+    command -v nvidia-smi >/dev/null 2>&1 || return 1
+    output="$(timeout "$COMMAND_TIMEOUT" nvidia-smi --query-gpu="$NVIDIA_GPU_INVENTORY_QUERY" \
+        --format=csv,noheader,nounits </dev/null)" || return 1
+    parse_nvidia_smi_inventory "" <<< "$output"
+}
+
+select_gpu_temperatures() {
+    local source="$1"
+    local selection="$2"
+    local selector index temp name prefix
+    local readable=""
+    local -a devices
+
+    while IFS=$'\t' read -r selector index temp name; do
+        if ! source_enabled_in_list "${selector,,}" "${selection,,}" || ! is_integer "$temp"; then
+            continue
+        fi
+        prefix=""
+        if [[ "$source" == remote_gpu ]]; then prefix="${selector%/*}/"; fi
+        printf '%s\t%sgpu%s\t%s\n' "$source" "$prefix" "$index" "$temp"
+        readable="${readable:+${readable},}${selector,,}"
+    done
+
+    IFS=',' read -r -a devices <<< "$selection"
+    for selector in "${devices[@]}"; do
+        if ! source_enabled_in_list "${selector,,}" "$readable"; then
+            log "WARN" "No temperature available for selected ${source} device ${selector}"
+        fi
+    done
+    [[ -n "$readable" ]]
 }
 
 parse_smartctl_temperature() {
@@ -713,6 +825,15 @@ get_remote_gpu_temperatures() {
     local -a host_list
     local remote_command='nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits'
 
+    if [[ -n "$REMOTE_GPU_DEVICES" ]]; then
+        local selection
+        selection="$(normalize_csv_list "$REMOTE_GPU_DEVICES")"
+        [[ -n "$selection" ]] || return 1
+        output="$(read_remote_gpu_inventory "$selection")" || return 1
+        select_gpu_temperatures remote_gpu "$selection" <<< "$output"
+        return
+    fi
+
     hosts="$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
     IFS=',' read -r -a host_list <<< "$hosts"
     for host in "${host_list[@]}"; do
@@ -726,6 +847,37 @@ get_remote_gpu_temperatures() {
     done
 
     return "$found"
+}
+
+read_remote_gpu_inventory() {
+    local selection="${1:-}"
+    local host output
+    local found=1
+    local -a hosts
+    local remote_command="nvidia-smi --query-gpu=${NVIDIA_GPU_INVENTORY_QUERY} --format=csv,noheader,nounits"
+
+    IFS=',' read -r -a hosts <<< "$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
+    for host in "${hosts[@]}"; do
+        if [[ -n "$selection" && ",$selection," != *",$host/"* ]]; then
+            continue
+        fi
+        if output="$(run_ssh_command "remote GPU inventory" "$host" "$REMOTE_GPU_USERNAME" \
+            "$REMOTE_GPU_PASSWORD" "$REMOTE_GPU_SSH_KEY" "$REMOTE_GPU_SSH_PORT" "$remote_command" </dev/null)" \
+            && parse_nvidia_smi_inventory "${host}/" <<< "$output"; then
+            found=0
+        else
+            log "WARN" "Remote NVIDIA inventory query failed for ${host}"
+        fi
+    done
+    return "$found"
+}
+
+discover_remote_gpus() {
+    validate_integer_range "REMOTE_GPU_SSH_PORT" "$REMOTE_GPU_SSH_PORT" 1 65535 \
+        && validate_integer_range "SSH_CONNECT_TIMEOUT" "$SSH_CONNECT_TIMEOUT" 1 300 \
+        && validate_integer_range "COMMAND_TIMEOUT" "$COMMAND_TIMEOUT" 1 300 \
+        && validate_remote_gpu_connection \
+        && read_remote_gpu_inventory
 }
 
 apply_temperature_offset() {
@@ -773,8 +925,9 @@ temperature_source_idrac_adjust() { printf '%s' "$1"; }
 
 temperature_source_gpu_validate() {
     if ! is_true "$DRY_RUN" && ! command -v nvidia-smi >/dev/null 2>&1; then
-        log "WARN" "GPU source is enabled but nvidia-smi is unavailable; fail-safe will be used if no other source succeeds"
+        log "WARN" "GPU source is enabled but nvidia-smi is unavailable"
     fi
+    validate_gpu_devices GPU_DEVICES "$GPU_DEVICES"
 }
 temperature_source_gpu_collect() { get_gpu_temperatures; }
 temperature_source_gpu_adjust() { apply_temperature_offset "$1" "$GPU_TEMP_OFFSET"; }
@@ -827,7 +980,35 @@ temperature_source_linux_disk_validate() {
 temperature_source_linux_disk_collect() { get_linux_disk_temperatures; }
 temperature_source_linux_disk_adjust() { apply_temperature_offset "$1" "$LINUX_DISK_TEMP_OFFSET"; }
 
-temperature_source_remote_gpu_validate() {
+validate_gpu_devices() {
+    local key="$1" value="$2" hosts="${3:-}"
+    local selection device uuid
+    local -a devices
+
+    [[ -n "$value" ]] || return 0
+    selection="$(normalize_csv_list "$value")"
+    if [[ -z "$selection" ]]; then
+        log "ERROR" "${key} must list GPU UUIDs or be empty"
+        return 1
+    fi
+    IFS=',' read -r -a devices <<< "$selection"
+    for device in "${devices[@]}"; do
+        uuid="$device"
+        if [[ "$key" == REMOTE_GPU_DEVICES ]]; then
+            if [[ "$device" != */* ]] || ! source_enabled_in_list "${device%/*}" "$hosts"; then
+                log "ERROR" "REMOTE_GPU_DEVICES entries must use host/GPU-UUID with a host from REMOTE_GPU_HOSTS"
+                return 1
+            fi
+            uuid="${device##*/}"
+        fi
+        if ! is_nvidia_gpu_uuid "$uuid"; then
+            log "ERROR" "${key} requires NVIDIA GPU UUIDs"
+            return 1
+        fi
+    done
+}
+
+validate_remote_gpu_connection() {
     local hosts
     local host
     local error=0
@@ -868,6 +1049,12 @@ temperature_source_remote_gpu_validate() {
     fi
     return "$error"
 }
+
+temperature_source_remote_gpu_validate() {
+    validate_remote_gpu_connection \
+        && validate_gpu_devices REMOTE_GPU_DEVICES "$REMOTE_GPU_DEVICES" "$(normalize_csv_list "$REMOTE_GPU_HOSTS")"
+}
+
 temperature_source_remote_gpu_collect() { get_remote_gpu_temperatures; }
 temperature_source_remote_gpu_adjust() { apply_temperature_offset "$1" "$REMOTE_GPU_TEMP_OFFSET"; }
 
@@ -894,27 +1081,45 @@ collect_temperature_readings() {
     return "$found"
 }
 
-calculate_decision_temperature() {
+usable_temperature_readings() {
     local readings="$1"
     local source
     local label
     local temp
     local adjusted
-    local max_temp=""
-    local detail_text=""
+    local magnitude decimal
 
     while IFS=$'\t' read -r source label temp; do
         [[ -z "${source:-}" || -z "${temp:-}" ]] && continue
         is_integer "$temp" || continue
-        if (( temp < -20 || temp > 150 )); then
+        # Strip leading zeroes before Bash arithmetic can interpret octal.
+        magnitude="${temp#-}"
+        magnitude="${magnitude#"${magnitude%%[!0]*}"}"
+        decimal="${temp%%[0-9]*}${magnitude:-0}"
+        if (( ${#magnitude} > 3 || decimal < -20 || decimal > 150 )); then
             log "WARN" "Temperature source '${source}' returned an implausible reading for ${label}: ${temp}C"
             continue
         fi
+        temp="$decimal"
 
         if ! adjusted="$(temperature_source_method "$source" adjust "$temp")" || ! is_integer "$adjusted"; then
             log "WARN" "Temperature source '${source}' returned an invalid adjusted value for ${label}"
             continue
         fi
+        printf '%s\t%s\t%s\t%s\n' "$source" "$label" "$temp" "$adjusted"
+    done <<< "$readings"
+}
+
+decision_from_usable_readings() {
+    local readings="$1"
+    local source label temp adjusted
+    local max_temp="" detail_text=""
+    local -A available=()
+    local -a required
+
+    while IFS=$'\t' read -r source label temp adjusted; do
+        [[ -n "$source" ]] || continue
+        available["$source"]=1
         if [[ "$adjusted" != "$temp" ]]; then
             detail_text="${detail_text:+${detail_text}, }${source}:${label}=${temp}C(adjusted=${adjusted}C)"
         else
@@ -926,8 +1131,20 @@ calculate_decision_temperature() {
         fi
     done <<< "$readings"
 
+    IFS=',' read -r -a required <<< "$(normalize_csv_list "${REQUIRED_TEMPERATURE_SOURCES,,}")"
+    for source in "${required[@]}"; do
+        if [[ -z "${available[$source]:-}" ]]; then
+            log "WARN" "Required temperature source '${source}' has no usable reading"
+            return 1
+        fi
+    done
+
     [[ -n "$max_temp" ]] || return 1
     printf '%s\t%s\n' "$max_temp" "$detail_text"
+}
+
+calculate_decision_temperature() {
+    decision_from_usable_readings "$(usable_temperature_readings "$1")"
 }
 
 get_decision_temperature() {
@@ -1074,7 +1291,7 @@ choose_fan_speed() {
 prepare_log_dir() {
     [[ -n "$LOG_DIR" ]] || return 0
     mkdir -p "$LOG_DIR" || return 1
-    touch "${LOG_DIR}/${LOG_FILE}" || return 1
+    : >> "${LOG_DIR}/${LOG_FILE}"
 }
 
 write_status_log() {
@@ -1092,17 +1309,21 @@ write_status_log() {
 }
 
 control_cycle() {
-    local decision_line
+    local decision_line="${1-}"
     local temp
     local details
     local selected
     local level
     local speed
 
-    if decision_line="$(get_decision_temperature)"; then
+    if (( $# == 0 )); then
+        decision_line="$(get_decision_temperature)" || decision_line=""
+    fi
+    if [[ -n "$decision_line" ]]; then
         IFS=$'\t' read -r temp details <<< "$decision_line"
-        selected="$(choose_fan_speed "$temp" "$LAST_LEVEL")"
+        selected="$(choose_fan_speed "$temp" "$LAST_LEVEL")" || return 1
         IFS=$'\t' read -r level speed <<< "$selected"
+        [[ -n "$speed" ]] || return 1
 
         if [[ "$speed" != "$LAST_SPEED" ]]; then
             set_fan_speed "$speed" || return 1
@@ -1112,10 +1333,10 @@ control_cycle() {
         LAST_SPEED="$speed"
         log "INFO" "Control temp ${temp}C -> ${level} (${speed}%). Sources: ${details}"
         write_status_log "$temp" "$level" "$speed" "ok" "$details"
-        return 0
+        return $?
     fi
 
-    log "ERROR" "No valid temperature readings were available"
+    log "ERROR" "Temperature readings were insufficient for a fan-curve decision"
     if is_true "$FAILSAFE_ON_ERROR"; then
         if [[ "$LAST_SPEED" != "$FAILSAFE_FAN_SPEED" ]]; then
             set_fan_speed "$FAILSAFE_FAN_SPEED" || return 1
@@ -1124,7 +1345,7 @@ control_cycle() {
         LAST_SPEED="$FAILSAFE_FAN_SPEED"
         log "WARN" "Fail-safe fan speed applied: ${FAILSAFE_FAN_SPEED}%"
         write_status_log "unknown" "failsafe" "$FAILSAFE_FAN_SPEED" "failsafe" "temperature read failed"
-        return 0
+        return $?
     fi
 
     return 1
@@ -1147,29 +1368,47 @@ manual_mode() {
 }
 
 cleanup_auto_mode() {
+    local job_pid="$1" decision_file="$2"
     trap - EXIT
+    if [[ -n "$job_pid" ]]; then
+        kill "$job_pid" 2>/dev/null || true
+    fi
+    rm -f -- "$decision_file" || log "WARN" "Cannot remove temporary temperature decision at $decision_file"
     if is_true "$RESTORE_AUTO_ON_EXIT"; then
         restore_auto_control || log "ERROR" "Failed to restore iDRAC automatic fan control"
     fi
 }
 
 auto_mode() {
+    local job_pid="" decision_file decision_line
+
     prepare_log_dir || {
         log "ERROR" "Cannot write log file at ${LOG_DIR}/${LOG_FILE}"
         return 1
     }
+    decision_file="$(mktemp)" || return 1
+    trap 'cleanup_auto_mode "$job_pid" "$decision_file"' EXIT
+    trap 'exit 130' INT TERM
 
     log "INFO" "Automatic fan control started"
     log "INFO" "Temperature sources: $(normalize_sources)"
     log "INFO" "Fan curve: $(fan_curve_mode); hysteresis: $(hysteresis_description)"
     log "INFO" "Check interval: ${CHECK_INTERVAL}s, fail-safe: ${FAILSAFE_FAN_SPEED}%"
 
-    trap cleanup_auto_mode EXIT
-    trap 'exit 130' INT TERM
-
     while true; do
-        control_cycle || log "ERROR" "Control cycle failed"
-        sleep "$CHECK_INTERVAL"
+        # Wait in Bash so TERM can interrupt reads. Only this process writes fan settings.
+        decision_line=""
+        get_decision_temperature > "$decision_file" &
+        job_pid=$!
+        if wait "$job_pid"; then
+            IFS= read -r decision_line < "$decision_file" || true
+        fi
+        job_pid=""
+        control_cycle "$decision_line" || log "ERROR" "Control cycle failed"
+        sleep "$CHECK_INTERVAL" &
+        job_pid=$!
+        wait "$job_pid"
+        job_pid=""
     done
 }
 
@@ -1224,6 +1463,7 @@ print_effective_config() {
     printf '%s\n' '------------------------------------------------------------'
     config_row "Operation mode" "$OPERATION_MODE"
     config_row "Temperature sources" "$(normalize_sources)"
+    config_row "Required sources" "${REQUIRED_TEMPERATURE_SOURCES:-none}"
     config_row "iDRAC target" "${IDRAC_ID}@${IDRAC_IP:-not set} (${IPMI_INTERFACE})"
     config_row "iDRAC password" "$(credential_state "$IDRAC_PASSWORD")"
     config_row "ESXi target" "${ESXI_USERNAME}@${ESXI_HOST:-not set}:${ESXI_SSH_PORT}"
@@ -1234,6 +1474,8 @@ print_effective_config() {
     config_row "Remote GPU targets" "${REMOTE_GPU_USERNAME}@${REMOTE_GPU_HOSTS:-not set}:${REMOTE_GPU_SSH_PORT}"
     config_row "Remote GPU authentication" "$remote_gpu_auth"
     config_row "Remote GPU password" "$(credential_state "$REMOTE_GPU_PASSWORD")"
+    config_row "Local GPU devices" "${GPU_DEVICES:-all visible GPUs}"
+    config_row "Remote GPU devices" "${REMOTE_GPU_DEVICES:-all GPUs on configured hosts}"
     config_row "GPU offsets" "local=${GPU_TEMP_OFFSET} C, remote=${REMOTE_GPU_TEMP_OFFSET} C"
     config_row "Fan thresholds" "${TEMP_LOW}/${TEMP_MEDIUM}/${TEMP_HIGH}/${TEMP_CRITICAL} C"
     config_row "Fan speeds" "${FAN_SPEED_IDLE}/${FAN_SPEED_LOW}/${FAN_SPEED_MEDIUM}/${FAN_SPEED_HIGH}/${FAN_SPEED_CRITICAL}%"
@@ -1257,10 +1499,10 @@ reading_summary() {
     local readings="$1"
     local source
     local label
-    local temp
+    local temp _adjusted
     local summary=""
 
-    while IFS=$'\t' read -r source label temp; do
+    while IFS=$'\t' read -r source label temp _adjusted; do
         [[ -z "${source:-}" || -z "${temp:-}" ]] && continue
         summary="${summary:+${summary}, }${label}=${temp}C"
     done <<< "$readings"
@@ -1288,14 +1530,20 @@ diagnose_mode() {
     diagnostic_row "PASS" "configuration" "static validation passed"
     diagnostic_row "PASS" "fan curve" "$(fan_curve_mode); hysteresis: $(hysteresis_description)"
 
-    if [[ -z "$LOG_DIR" ]] || prepare_log_dir; then
+    if [[ -z "$LOG_DIR" ]] || {
+        mkdir -p "$LOG_DIR" && [[ -w "$LOG_DIR" ]] \
+            && [[ ! -e "$LOG_DIR/$LOG_FILE" || ( -f "$LOG_DIR/$LOG_FILE" && -w "$LOG_DIR/$LOG_FILE" ) ]]
+    }; then
         diagnostic_row "PASS" "log path" "${LOG_DIR:-disabled}"
     else
         diagnostic_row "FAIL" "log path" "cannot write ${LOG_DIR}/${LOG_FILE}"
         failures=$((failures + 1))
     fi
 
-    if output="$(run_ipmitool mc info)"; then
+    if is_true "$DRY_RUN"; then
+        diagnostic_row "SKIP" "iDRAC/IPMI" "DRY_RUN=true prevents checking the connection"
+        failures=$((failures + 1))
+    elif output="$(run_ipmitool mc info)"; then
         summary="$(awk -F: '/Firmware Revision|Product Name/ { gsub(/^[ \t]+|[ \t]+$/, "", $2); printf "%s%s", separator, $2; separator=", " }' <<< "$output")"
         diagnostic_row "PASS" "iDRAC/IPMI" "${summary:-connection and authentication succeeded}"
     else
@@ -1306,8 +1554,8 @@ diagnose_mode() {
     sources="$(normalize_sources)"
     IFS=',' read -r -a source_list <<< "$sources"
     for source in "${source_list[@]}"; do
-        output=""
         output="$(temperature_source_method "$source" collect)" || true
+        output="$(usable_temperature_readings "$output")"
 
         if [[ -n "$output" ]]; then
             diagnostic_row "PASS" "source:${source}" "$(reading_summary "$output")"
@@ -1318,14 +1566,14 @@ diagnose_mode() {
         fi
     done
 
-    if [[ -n "$readings" ]] && decision="$(calculate_decision_temperature "$readings")"; then
+    if [[ -n "$readings" ]] && decision="$(decision_from_usable_readings "$readings")"; then
         IFS=$'\t' read -r temp details <<< "$decision"
         selected="$(choose_fan_speed "$temp")"
         IFS=$'\t' read -r level speed <<< "$selected"
         diagnostic_row "PASS" "decision preview" "${temp}C -> ${level} (${speed}%), no command sent"
         log "DEBUG" "Diagnostic source details: ${details}"
     else
-        diagnostic_row "FAIL" "decision preview" "no usable temperature remains"
+        diagnostic_row "FAIL" "decision preview" "missing usable readings from required or all sources"
         failures=$((failures + 1))
     fi
 
@@ -1393,6 +1641,15 @@ main() {
         help|-h|--help)
             usage
             return 0
+            ;;
+        setup)
+            FAN_CONTROL_TUI_LOCAL=1 exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-tui.sh" "${@:2}"
+            ;;
+        monitor)
+            LOG_DIR="$LOG_DIR" LOG_FILE="$LOG_FILE" \
+                CHECK_INTERVAL="$CHECK_INTERVAL" COMMAND_TIMEOUT="$COMMAND_TIMEOUT" \
+                HEALTHCHECK_MAX_AGE="$HEALTHCHECK_MAX_AGE" \
+                exec bash "$(dirname -- "${BASH_SOURCE[0]}")/fan-control-monitor.sh" "${@:2}"
             ;;
         config)
             print_effective_config

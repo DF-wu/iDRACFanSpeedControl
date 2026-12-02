@@ -1,0 +1,15 @@
+# Replace the dataset paths with your TrueNAS paths before use.
+services:
+  idrac-fan-control:
+    image: ghcr.io/df-wu/idrac-fan-control:latest
+    command: [diagnose]
+    restart: "no"
+    stop_grace_period: 2m
+    volumes:
+      - /mnt/tank/apps/idrac-fan-control/config:/config:ro
+      - /mnt/tank/apps/idrac-fan-control/logs:/var/log/fan-control
+      - /mnt/tank/apps/idrac-fan-control/secrets:/run/secrets:ro
+    network_mode: host
+    # Map only the devices named in LINUX_DISK_DEVICES if needed.
+    # devices:
+    #   - /dev/nvme1:/dev/nvme1
