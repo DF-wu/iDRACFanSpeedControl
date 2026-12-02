@@ -125,6 +125,26 @@ test_esxi_password_is_not_in_process_arguments() {
     pass
 }
 
+test_ssh_uses_configured_host_keys() (
+    local dir output
+    dir="$(mktemp -d)"
+    trap 'rm -rf -- "$dir"' EXIT
+    SSH_STRICT_HOST_KEY_CHECKING=yes
+    SSH_KNOWN_HOSTS_FILE="$dir/known_hosts"
+    touch "$SSH_KNOWN_HOSTS_FILE"
+    timeout() { printf '%s\n' "$@"; }
+
+    output="$(run_ssh_command 'remote GPU' gpu.test monitor '' '' 22 'nvidia-smi')"
+    assert_contains "StrictHostKeyChecking=yes" "$output" "requires the configured host key"
+    assert_contains "UserKnownHostsFile=\"$SSH_KNOWN_HOSTS_FILE\"" "$output" "uses the mounted host-key file"
+    rm -- "$SSH_KNOWN_HOSTS_FILE"
+    if run_ssh_command 'remote GPU' gpu.test monitor '' '' 22 'nvidia-smi' >/dev/null 2>&1; then
+        fail "an unavailable host-key file must fail before running SSH"
+    fi
+    pass
+    printf '%s\n' "$PASS_COUNT"
+)
+
 test_temperature_levels() {
     FAN_SPEED_INTERPOLATION=false
     TEMP_LOW=65
@@ -900,6 +920,7 @@ test_hex_formatting
 test_fan_speed_failure_restores_automatic_control
 test_remote_quote_handles_single_quotes
 test_esxi_password_is_not_in_process_arguments
+run_isolated_test test_ssh_uses_configured_host_keys
 test_temperature_levels
 test_hysteresis_only_delays_downshift
 test_idrac_sensor_parsing

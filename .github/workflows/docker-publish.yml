@@ -17,14 +17,22 @@ concurrency:
   group: container-image-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
+env:
+  LOCAL_IMAGE: idrac-fan-control:ci
+
 jobs:
   test:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      tags: ${{ steps.meta.outputs.tags }}
+      image_id: ${{ steps.built_image.outputs.id }}
     env:
-      LOCAL_IMAGE: idrac-fan-control:ci
       PUBLISH_IMAGE: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
       - name: Check out repository
@@ -62,8 +70,15 @@ jobs:
           tags: ${{ env.LOCAL_IMAGE }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Test the image without hardware
+      - name: Record the image ID
+        id: built_image
+        run: echo "id=$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" >> "$GITHUB_OUTPUT"
+
+      - name: Run controller and deployment scenarios
         run: make test-image
+
+      - name: Verify Quick Start documentation
+        run: make test-docs
 
       - name: Validate deployment examples
         run: |
@@ -72,8 +87,61 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
           docker compose -f deploy/truenas.compose.yml config --no-env-resolution --quiet
 
-      - name: Log in to GitHub Container Registry
+      - name: Save the tested image
         if: env.PUBLISH_IMAGE == 'true'
+        env:
+          TESTED_IMAGE_ID: ${{ steps.built_image.outputs.id }}
+        run: |
+          test "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" = "$TESTED_IMAGE_ID"
+          mkdir -p "$RUNNER_TEMP/tested-image"
+          cd "$RUNNER_TEMP/tested-image"
+          docker image save --output image.tar "$LOCAL_IMAGE"
+          sha256sum image.tar > SHA256SUMS
+
+      - name: Upload the tested image
+        id: upload
+        if: env.PUBLISH_IMAGE == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tested-image
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 3
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    env:
+      ARTIFACT_ID: ${{ needs.test.outputs.artifact_id }}
+      IMAGE_TAGS: ${{ needs.test.outputs.tags }}
+      TESTED_IMAGE_ID: ${{ needs.test.outputs.image_id }}
+    steps:
+      - name: Require tested image metadata
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          [[ "$TESTED_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test -n "$IMAGE_TAGS"
+
+      - name: Download the tested image
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.ARTIFACT_ID }}
+          path: ${{ runner.temp }}/tested-image
+          merge-multiple: true
+
+      - name: Verify and load the tested image
+        working-directory: ${{ runner.temp }}/tested-image
+        run: |
+          sha256sum --check SHA256SUMS
+          docker image load --input image.tar
+          test "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")" = "$TESTED_IMAGE_ID"
+
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -81,9 +149,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish the tested image
-        if: env.PUBLISH_IMAGE == 'true'
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           while IFS= read -r tag; do
             [[ -n "$tag" ]] || continue
@@ -91,16 +156,15 @@ jobs:
             docker push "$tag"
           done <<< "$IMAGE_TAGS"
 
-      - name: Verify the image can be pulled without credentials
-        if: env.PUBLISH_IMAGE == 'true'
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+      - name: Verify each public tag without credentials
         run: |
-          published_image="${IMAGE_TAGS%%$'\n'*}"
           DOCKER_CONFIG="$(mktemp -d)"
           export DOCKER_CONFIG
           trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
           printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
-          docker pull "$published_image"
-          test "$(docker image inspect --format '{{.Id}}' "$published_image")" \
-            = "$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            docker image rm "$tag"
+            docker pull "$tag"
+            test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$TESTED_IMAGE_ID"
+          done <<< "$IMAGE_TAGS"

@@ -37,6 +37,7 @@ fi
 : "${ESXI_SSH_PORT:=22}"
 : "${SSH_CONNECT_TIMEOUT:=10}"
 : "${SSH_STRICT_HOST_KEY_CHECKING:=accept-new}"
+: "${SSH_KNOWN_HOSTS_FILE:=}"
 : "${DRIVE_DEVICE:=}"
 
 : "${LINUX_DISK_DEVICES:=}"
@@ -555,7 +556,19 @@ run_ssh_command() {
     local key="$5"
     local port="$6"
     local remote_command="$7"
+    local known_hosts
     local ssh_command=(ssh -p "$port" -o "StrictHostKeyChecking=${SSH_STRICT_HOST_KEY_CHECKING}" -o "ConnectTimeout=${SSH_CONNECT_TIMEOUT}")
+
+    if [[ -n "$SSH_KNOWN_HOSTS_FILE" ]]; then
+        if [[ ! -f "$SSH_KNOWN_HOSTS_FILE" || ! -r "$SSH_KNOWN_HOSTS_FILE" ]]; then
+            log "ERROR" "SSH_KNOWN_HOSTS_FILE is not a readable file"
+            return 1
+        fi
+        known_hosts="$(realpath -e -- "$SSH_KNOWN_HOSTS_FILE")" || return 1
+        known_hosts="${known_hosts//\\/\\\\}"
+        known_hosts="${known_hosts//\"/\\\"}"
+        ssh_command+=(-o "UserKnownHostsFile=\"$known_hosts\"")
+    fi
 
     if [[ -n "$key" ]]; then
         ssh_command+=(-i "$key" -o BatchMode=yes)

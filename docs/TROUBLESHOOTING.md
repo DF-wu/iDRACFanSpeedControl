@@ -3,11 +3,13 @@
 溫度或轉速異常時，先在 iDRAC Web UI 或實體主控台查看機器。停止持續控制的服務，再交還 Dell 自動控制。
 
 ~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
 docker stop idrac-fan-control
-docker run --rm --network host -v "$PWD/config:/config:ro" "$image" restore
+docker run --rm --network host -e DRY_RUN=false \
+  -v "$PWD/config:/config:ro" "$image" restore
 ~~~
 
-指令使用安裝時選定的映像和目錄。Compose 服務用 `docker compose stop idrac-fan-control` 和 `docker compose run --rm idrac-fan-control restore`。
+從原安裝目錄執行。如果啟動後改過 iDRAC 位址或帳密，請改用保留的原設定，或從原伺服器的 iDRAC Web UI 還原。Compose 用戶請沿用當時的專案設定。 [復原指令](../USAGE_GUIDE.md#停止與緊急復原)
 
 確認 Dell 自動控制已恢復。若連線中斷，先恢復管理網路或從機器端處理。TrueNAS Apps 請依 [TrueNAS 復原流程](TRUENAS.md#stop-restore-or-change-image-versions)停止 App 後重試還原。
 
@@ -104,7 +106,7 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm \
 
 ## 診斷與健康檢查的差別
 
-`diagnose` 逐一檢查所有啟用來源。只要有一個來源完全沒有有效讀值，這次診斷就會失敗。自動控制以 `REQUIRED_TEMPERATURE_SOURCES` 決定哪些來源失聯時必須進入 fail-safe。多裝置來源的單一裝置失敗會寫警告，至少一筆有效讀值即可滿足該來源。
+`diagnose` 逐一檢查所有啟用來源。只要有一個來源完全沒有有效讀值，這次診斷就會失敗。執行自動控制時，`REQUIRED_TEMPERATURE_SOURCES` 中任一來源失聯會讓該次決策失敗。`FAILSAFE_ON_ERROR=true` 時會使用 `FAILSAFE_FAN_SPEED`。設為 `false` 時會保留先前套用的占空比。多裝置來源的單一裝置失敗會寫警告，至少一筆有效讀值即可滿足該來源。
 
 在 `auto` 模式，健康檢查以 `fan_control.log` 的最近更新時間判斷控制週期是否在運作。完成的 fail-safe 週期也會寫入紀錄。預設最大時間為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，可用 `HEALTHCHECK_MAX_AGE` 調整。從 iDRAC 查看實際溫度與 RPM，並留意日誌中的 `failsafe` 和還原失敗訊息。
 

@@ -1,6 +1,6 @@
 # iDRAC Fan Control 維運手冊
 
-首次部署請先完成[快速開始](README.zh-TW.md)的唯讀診斷、風扇寫入與還原測試。TrueNAS Apps 的安裝和復原步驟請見 [TrueNAS 指南](docs/TRUENAS.md)。
+首次部署請先完成唯讀診斷、風扇寫入與還原測試。 [快速開始](README.zh-TW.md#快速開始) · [TrueNAS 指南](docs/TRUENAS.md)
 
 ## 查看服務狀態
 
@@ -19,6 +19,7 @@ tail -n 100 logs/fan_control.log
 控制器寫入第一筆週期紀錄後，在安裝目錄開啟儀表板。Compose 服務可用 `docker compose run --rm --no-deps idrac-fan-control monitor`。設定容器有掛載同一份日誌時，也可在 `setup` 選 **Live dashboard**。
 
 ~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
 docker run --rm -it -v "$PWD/config:/config:ro" \
   -v "$PWD/logs:/var/log/fan-control:ro" "$image" monitor
 ~~~
@@ -40,7 +41,7 @@ docker run --rm -it -v "$PWD/config:/config:ro" \
 
 ## 運作模式與指令
 
-將要執行的指令接在映像名稱後面。以下用安裝時的設定目錄執行診斷。既有 Compose 服務可用 `docker compose run --rm idrac-fan-control diagnose`。透過 `-e` 或 Compose `env_file` 帶進程序的設定，優先於掛載的 `/config/.env`。
+將要執行的指令接在映像名稱後面。以下用安裝時的設定目錄執行診斷。既有 Compose 服務可用 `docker compose run --rm idrac-fan-control diagnose`。`setup` 以掛載的 `/config/.env` 編輯及儲存設定。執行中的控制器與個別 CLI 指令以 `-e` 或 Compose `env_file` 傳入的環境變數為優先，再從掛載檔補齊其餘欄位。
 
 ~~~bash
 docker run --rm --network host -v "$PWD/config:/config:ro" \
@@ -65,14 +66,23 @@ docker run --rm --network host -v "$PWD/config:/config:ro" \
 
 ## 停止與緊急復原
 
-溫度或轉速異常時，從 iDRAC Web UI 或主控台查看實機。同一台 iDRAC 只應由一個控制器寫入風扇設定。停止控制器後執行一次 `restore`，確認 Dell 自動控制已恢復。
+溫度或轉速異常時，從 iDRAC Web UI 或主控台查看實機。同一台 iDRAC 只應由一個控制器寫入風扇設定。停止控制器後，用該控制器原先使用的 iDRAC 位址與帳密執行 `restore`，確認 Dell 自動控制已恢復。
 
 ~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
 docker stop idrac-fan-control
-docker run --rm --network host -v "$PWD/config:/config:ro" "$image" restore
+docker run --rm --network host -e DRY_RUN=false \
+  -v "$PWD/config:/config:ro" "$image" restore
 ~~~
 
-Compose 服務請分別執行 `docker compose stop idrac-fan-control` 和 `docker compose run --rm idrac-fan-control restore`。
+如果之前用 Docker `--env-file` 傳入憑證，還原時沿用該檔案，並在映像名稱前加 `--env-file /path/to/original.env`。若啟動時用 `-e` 覆寫過 `IDRAC_IP`、`IDRAC_ID` 或 `IDRAC_PASSWORD`，還原時使用相同的有效設定。原設定已改動時，使用保留的舊設定或直接在原伺服器的 iDRAC Web UI 還原。
+
+Compose 服務請在原服務設定目錄執行下列指令。`run` 讀取目前的 Compose 與環境檔，因此請先確認當中的 iDRAC 位址及帳密與原服務相符。
+
+~~~bash
+docker compose stop idrac-fan-control
+docker compose run --rm --no-deps -e DRY_RUN=false idrac-fan-control restore
+~~~
 
 若 `restore` 失敗，先確認控制器已停止，修復 iDRAC 連線或從實機管理介面處理。Dell 提供依機型和授權而異的原廠散熱設定。 [Dell PowerEdge 散熱設定](https://www.dell.com/support/kbdoc/en-us/000257346/poweredge-how-to-change-the-fan-speed-offset)
 
@@ -82,7 +92,7 @@ Compose 服務請分別執行 `docker compose stop idrac-fan-control` 和 `docke
 
 重新執行 `docker run --rm -it --network host -v "$PWD/config:/config" "$image" setup`，或編輯 `config/.env`。設定選單會以 `600` 權限儲存。若使用 SSH 私鑰，在設定容器和控制器均掛載 `-v "$PWD/secrets:/run/secrets:ro"`，並將設定指向容器內的 `/run/secrets/<檔名>`。參數及其用途列在[設定範例](.env.example)。
 
-調整後執行 `validate` 和 `diagnose`，再重啟服務。Compose 使用者可在原本的專案目錄執行 `docker compose up -d`，讓必要變更生效。直接使用 `docker run` 的容器若只改了掛載設定檔，執行 `docker restart idrac-fan-control` 即可重新讀取。
+若要更換 iDRAC 位址或帳密，先用舊設定停止控制器並確認原伺服器已還原。調整後執行 `validate` 和 `diagnose`。只改了掛載的 `/config/.env` 時，執行 `docker compose restart idrac-fan-control` 或 `docker restart idrac-fan-control`，讓程序重新讀取。若改了 Compose 的 `env_file`、環境變數、映像或掛載，使用 `docker compose up -d` 更新。直接用 `docker run` 傳入這些參數時，需用新的參數重建容器。
 
 ### 用設定精靈選擇溫度來源
 
@@ -133,11 +143,11 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 
 ## 升級與回復
 
-1. 備份 `config/.env` 或原有的 Compose `.env`，並記錄既有容器的映像。以下指令會顯示容器使用的 digest。
+1. 備份 `config/.env` 或原有的 Compose `.env`，並記錄既有容器的映像 ID 與 digest。映像是本機建置而沒有 registry digest 時，可以用映像 ID 還原，只要該映像仍留在主機上。
 
    ~~~bash
-   docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \
-     "$(docker inspect --format '{{.Image}}' idrac-fan-control)"
+   image_id="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
+   docker image inspect --format '{{println .Id}}{{range .RepoDigests}}{{println .}}{{end}}' "$image_id"
    ~~~
 
 2. 從 GitHub Container Registry 拉取新映像。原有 Compose 服務可沿用環境檔、日誌和裝置掛載。使用支援 `IDRAC_FAN_CONTROL_IMAGE` 的 Compose 範本時設定此變數，其他範本修改服務 `image:`。 [映像版本](https://github.com/DF-wu/iDRACFanSpeedControl/pkgs/container/idrac-fan-control)

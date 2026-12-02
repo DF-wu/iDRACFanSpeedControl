@@ -20,9 +20,10 @@ docker run --rm -it "$image" monitor --demo
 
 ## Open a live dashboard
 
-After the controller writes its first cycle, mount the same configuration directory and logs from your deployment. Pass the image tag already used by that controller.
+After the controller writes its first cycle, run this from the installation directory. The first line selects the same local image as the running container.
 
 ~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
 docker run --rm -it -v "$PWD/config:/config:ro" \
   -v "$PWD/logs:/var/log/fan-control:ro" "$image" monitor
 ~~~
@@ -36,6 +37,7 @@ docker compose run --rm --no-deps idrac-fan-control monitor
 Use `--once` for a single snapshot. Pass `--log` with the path inside the container when you use a different log directory or filename.
 
 ~~~bash
+image="$(docker inspect --format '{{.Image}}' idrac-fan-control)"
 docker run --rm -v "$PWD/logs:/var/log/fan-control:ro" \
   "$image" monitor --log /var/log/fan-control/fan_control.log --once
 ~~~

@@ -42,7 +42,17 @@ require_output "$(run_configured -e IDRAC_IP=override.ci.test "$image" config)" 
 # Treat dotenv values as literal data even when they contain shell syntax.
 sed -i 's|^IDRAC_IP=.*|IDRAC_IP=$(printf evaluated)|' "$config"
 require_output "$(run_configured "$image" config)" 'root@$(printf evaluated)'
-sed -i -e 's|^IDRAC_IP=.*|IDRAC_IP=idrac.ci.test|' -e 's|^LOG_DIR=.*|LOG_DIR=/ci-logs|' "$config"
+
+# A hand-edited mounted file can contain inline comments and literal hashes.
+sed -i \
+    -e 's|^CHECK_INTERVAL=.*|CHECK_INTERVAL= 60 # seconds|' \
+    -e 's|^IDRAC_IP=.*|IDRAC_IP="idrac.ci.test # literal" # target|' \
+    -e 's|^LOG_FILE=.*|LOG_FILE=fan#control.log # mounted log|' "$config"
+config_output="$(run_configured "$image" config)"
+require_output "$config_output" 'root@idrac.ci.test # literal ('
+require_output "$config_output" '/fan#control.log'
+require_output "$(run_configured "$image" validate 2>&1)" 'Configuration is valid'
+sed -i -e 's|^IDRAC_IP=.*|IDRAC_IP=idrac.ci.test|' -e "s|^LOG_DIR=.*|LOG_DIR='/ci-logs' # writable mount|" "$config"
 
 cat > "$test_dir/ipmitool" <<'MOCK'
 #!/bin/sh
@@ -69,6 +79,7 @@ mounted_tools=(
 )
 require_output "$(run_configured "${mounted_tools[@]}" "$image" diagnose 2>&1)" 'PASS'
 run_configured "${mounted_tools[@]}" "$image" once
+[[ -f "$test_dir/logs/fan#control.log" ]]
 snapshot="$(run_configured --volume "$test_dir/logs:/ci-logs:ro" "$image" monitor --once --ascii)"
 require_output "$snapshot" '27 C'
 require_output "$snapshot" '30%'
