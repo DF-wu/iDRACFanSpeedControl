@@ -1,33 +1,19 @@
 # Changelog
 
-## Unreleased — proposed v3.0.0
+## Unreleased (v3.0.0)
 
-This is a release proposal, not a published version. The previous published release is [v2.0.1](https://github.com/DF-wu/iDRACFanSpeedControl/releases/tag/v2.0.1), dated 2024-10-23. Review the [complete changes since v2.0.1](https://github.com/DF-wu/iDRACFanSpeedControl/compare/v2.0.1...master) and [publication checklist](docs/RELEASING.md).
+- The public GHCR image includes the setup wizard, controller and terminal dashboard. The wizard saves `/config/.env` and can discover and select SMART disks and NVIDIA GPUs. The dashboard shows recent temperature and fan duty and includes a demo. [Quick Start](README.md#quick-start) · [PR #8](https://github.com/DF-wu/iDRACFanSpeedControl/pull/8)
+- Sources include iDRAC, ESXi NVMe, Linux SMART, and local or remote NVIDIA GPUs. The controller rejects implausible raw readings, applies offsets, and uses the highest usable adjusted reading. With fail-safe enabled, each required source must supply a usable reading or the configured fail-safe duty is used. [Temperature sources](docs/TEMPERATURE_SOURCES.md)
+- A failed IPMI fan write triggers a Dell automatic-control restore attempt. Normal container stop attempts restoration when `RESTORE_AUTO_ON_EXIT=true`, including while waiting on temperature probes. [Operations and recovery](USAGE_GUIDE.md)
+- The standard image uses Ubuntu 24.04 with optional local NVIDIA access. The TrueNAS Compose recipe stores settings and logs in a dataset. CI tests the built image, verifies it before publication, and checks anonymous downloads. [TrueNAS setup](docs/TRUENAS.md) · [Release checklist](docs/RELEASING.md)
 
-### Release notes
+### Upgrading from v2.0.1
 
-- Reworked Bash controller with validated configuration, manual/once/continuous modes, explicit Dell automatic restoration, all-source fail-safe, and persistent cycle logs/healthchecks ([#1](https://github.com/DF-wu/iDRACFanSpeedControl/pull/1), [#2](https://github.com/DF-wu/iDRACFanSpeedControl/pull/2)).
-- Pure Bash setup TUI, redacted configuration display, and diagnostics that read configured dependencies without changing fans ([#3](https://github.com/DF-wu/iDRACFanSpeedControl/pull/3)).
-- Unified temperature source interface: ESXi NVMe, iDRAC sensors, local Linux SMART disks, and local/remote NVIDIA GPUs. Highest valid adjusted reading drives the curve; partial source/target failures retain other usable readings ([#4](https://github.com/DF-wu/iDRACFanSpeedControl/pull/4)).
-- Reject implausible raw readings outside −20…150°C before applying offsets, avoiding packed SMART values being interpreted as temperatures ([#5](https://github.com/DF-wu/iDRACFanSpeedControl/pull/5)).
-- Linear fan-speed interpolation enabled by default, including old configurations that omit the switch; ceiling rounding between four anchors, with stepwise/downshift hysteresis available by setting `FAN_SPEED_INTERPOLATION=false` ([#6](https://github.com/DF-wu/iDRACFanSpeedControl/pull/6)).
-- Docker deployment with host networking, persistent logs, read-only SSH secrets, optional disk mappings/GPU access, and GHCR publication. Pull requests now validate the image build without publishing it.
-- Updated English onboarding, operations, troubleshooting and release instructions, synchronized Traditional Chinese README, and minimal CodeRabbit GitHub App review configuration with owner activation instructions.
+1. Keep the known-good image and matching configuration for rollback. Stop the old controller and confirm that Dell automatic fan control has resumed on the original iDRAC.
+2. Review the current template and select your temperature sources explicitly. A mounted `/config/.env` supplies settings by default in the image. Existing Compose `env_file` or explicit environment variables take precedence.
+3. Check thresholds and duties on your hardware. The template uses 65/70/75/80°C, 30/30/40/50/60% from idle to critical, and a 70% fail-safe duty. Interpolation is on by default. Set `FAN_SPEED_INTERPOLATION=false` for stepwise control with downshift hysteresis.
+4. Run `validate` and `diagnose` with the selected image, verify fan writes and restoration under supervision, and observe the first automatic cycles. [Upgrade and rollback](USAGE_GUIDE.md#升級與回復)
 
-### Migration and compatibility
+## v2.0.1
 
-A major version is proposed because cumulative changes since v2.0.1 alter deployment, configuration validation, defaults, and fan-curve behavior. This is not a claim that v3.0.0 has been hardware-certified.
-
-1. Stop the old controller and restore Dell automatic control before migration. Keep the known-good image, code, and protected configuration for rollback.
-2. Merge the current `.env.example` into your configuration instead of blindly reusing a 2024 `.env`. Replace placeholders; explicitly select sources and verify required SSH keys/devices/GPU access.
-3. Current default thresholds are **65/70/75/80°C**; duties are **30/30/40/50/60%**, with **70% fail-safe**. At the v2.0.1 tag, thresholds were 45/55/65/70°C and low/medium/high/critical duties were 20/30/40/60%. Review every threshold/duty against your hardware.
-4. Interpolation is now default and ignores hysteresis. Explicitly set `FAN_SPEED_INTERPOLATION=false` to retain the stepwise decision model, then verify your configured anchors; this does not restore older default values automatically.
-5. Runtime mode still defaults to `manual`; the current template selects `auto`. Keep the restartable Compose service on `auto`; run manual/once as one-off commands and explicitly restore afterward.
-6. Bare scripts do not read `.env`; Compose does. Logs persist at `./logs/fan_control.log`, SSH secrets mount at `/run/secrets`, and every local disk needs its own device mapping. A local Docker build requires selecting that image in Compose.
-7. Validate, diagnose, supervise manual/restore checks, then start unattended operation. See [upgrade and rollback](USAGE_GUIDE.md#upgrade-and-rollback).
-
-Only one Dell PowerEdge R730xd with iDRAC 8 has historical hardware testing. No firmware version range, other server model, new hardware test, or production deployment is certified by this release preparation. Exit restoration remains best-effort; explicit stop and restore plus verification in iDRAC are required. A fresh fail-safe log can be healthy even when every temperature source has failed.
-
-## v2.0.1 — 2024-10-23
-
-Published as “v2.0.1 hotfix”. Use the actual Git tag `v2.0.1` as the migration baseline. See the [original release](https://github.com/DF-wu/iDRACFanSpeedControl/releases/tag/v2.0.1) for its historical notes.
+Published on 2024-10-23. [Release notes](https://github.com/DF-wu/iDRACFanSpeedControl/releases/tag/v2.0.1) · [Changes since v2.0.1](https://github.com/DF-wu/iDRACFanSpeedControl/compare/v2.0.1...master)

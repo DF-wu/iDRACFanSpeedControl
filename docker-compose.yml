@@ -1,6 +1,6 @@
 services:
   idrac-fan-control:
-    image: ghcr.io/df-wu/idrac-fan-control:latest
+    image: ${IDRAC_FAN_CONTROL_IMAGE:-ghcr.io/df-wu/idrac-fan-control:latest}
     container_name: idrac-fan-control
     # Fan options, including FAN_SPEED_INTERPOLATION=true by default, come
     # from .env. Set it to false there for legacy steps and downshift hysteresis.
@@ -8,7 +8,7 @@ services:
       - .env
     volumes:
       - ./logs:/var/log/fan-control
-      # Put an ESXi private key in ./secrets and use /run/secrets/<name> in .env.
+      # Put SSH private keys here and use /run/secrets/<name> in .env.
       - ./secrets:/run/secrets:ro
     # Map each device listed in LINUX_DISK_DEVICES. Device mappings grant raw
     # hardware access, so expose only the disks used by the controller.
@@ -16,8 +16,4 @@ services:
     #   - /dev/nvme1:/dev/nvme1
     network_mode: host
     restart: unless-stopped
-    init: true
-
-    # Enable this when TEMPERATURE_SOURCES includes gpu or WITH_GPU_TEMP=true.
-    # Requires NVIDIA Container Toolkit on the Docker host.
-    # gpus: all
+    stop_grace_period: ${IDRAC_STOP_GRACE_PERIOD:-2m}

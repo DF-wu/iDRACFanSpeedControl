@@ -20,8 +20,6 @@ reviews:
     auto_incremental_review: true
     auto_pause_after_reviewed_commits: 0
     drafts: false
-    base_branches:
-      - ".*"
   path_instructions:
     - path: "src/**"
       instructions: >-
