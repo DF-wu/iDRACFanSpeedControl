@@ -459,13 +459,15 @@ format_gpu_inventory() {
 }
 
 setup_remote_gpu_inventory() {
-    local key_relative compose_key
-    if [[ "$REMOTE_GPU_SSH_KEY" == /run/secrets/* && ! -r "$REMOTE_GPU_SSH_KEY" ]]; then
-        key_relative="${REMOTE_GPU_SSH_KEY#/run/secrets/}"
-        compose_key="$(dirname -- "$CONFIG_FILE")/secrets/$key_relative"
-        if [[ ! -r "$compose_key" ]]; then compose_key="$ROOT_DIR/secrets/$key_relative"; fi
-        if [[ -r "$compose_key" ]]; then REMOTE_GPU_SSH_KEY="$compose_key"; fi
-    fi
+    local key path relative compose_path
+    for key in REMOTE_GPU_SSH_KEY SSH_KNOWN_HOSTS_FILE; do
+        path="${!key}"
+        [[ "$path" == /run/secrets/* && ! -r "$path" ]] || continue
+        relative="${path#/run/secrets/}"
+        compose_path="$(dirname -- "$CONFIG_FILE")/secrets/$relative"
+        if [[ ! -r "$compose_path" ]]; then compose_path="$ROOT_DIR/secrets/$relative"; fi
+        if [[ -r "$compose_path" ]]; then printf -v "$key" '%s' "$compose_path"; fi
+    done
     discover_remote_gpus
 }
 

@@ -71,11 +71,13 @@ record_cycle() {
 
 read_log() {
     local line stamp state temperature level duty reading modified
+    local before after stat_format='%d:%i:%s:%y:%Y'
     timestamp="" cycle_state="" details="" log_age=""
     temperatures=() duties=()
     wait_reason="A completed auto or once cycle will appear here."
 
     [[ -f "$log_path" && -r "$log_path" ]] || return 0
+    before="$(stat -Lc "$stat_format" -- "$log_path" 2>/dev/null)" || return 0
     while IFS= read -r line; do
         if [[ ! "$line" =~ $CYCLE_PATTERN ]]; then
             continue
@@ -95,11 +97,16 @@ read_log() {
         fi
         (( duty >= 1 && duty <= 100 )) || continue
         record_cycle "$stamp" "$state" "$temperature" "$duty" "$reading"
-    done < <(tail -c 65536 -- "$log_path" 2>/dev/null | LC_ALL=C tr -cd '\12\40-\176' | tail -n "$HISTORY_SIZE")
+    done < <(tail -c 65536 -- "$log_path" 2>/dev/null | LC_ALL=C tr -cd '\12\40-\176')
 
-    if [[ -n "$timestamp" ]] && modified="$(stat -c '%Y' -- "$log_path" 2>/dev/null)"; then
-        log_age=$(($(date +%s) - modified))
-        if (( log_age < 0 )); then log_age=0; fi
+    if [[ -n "$timestamp" ]]; then
+        if after="$(stat -Lc "$stat_format" -- "$log_path" 2>/dev/null)" && [[ "$before" == "$after" ]]; then
+            modified="${after##*:}"
+            log_age=$(($(date +%s) - modified))
+            if (( log_age < 0 )); then log_age=0; fi
+        else
+            log_age='unknown'
+        fi
     fi
 }
 
@@ -192,7 +199,9 @@ render() {
         bar_fill=$((duties[last] * bar_size / 100))
         bar="$(repeat_symbol "$solid" "$bar_fill")$(repeat_symbol "$empty" "$((bar_size - bar_fill))")"
         if [[ "$cycle_state" == failsafe ]]; then state='Fail-safe' state_color="$warning"; fi
-        if [[ -n "$log_age" ]]; then
+        if [[ "$log_age" == unknown ]]; then
+            state="Freshness unknown ($state)" state_color="$warning"
+        elif [[ -n "$log_age" ]]; then
             last_age="  |  Log age ${log_age}s"
             if (( log_age > max_age )); then state="Stale ($state)" state_color="$warning"; fi
         fi

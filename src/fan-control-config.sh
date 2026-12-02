@@ -6,7 +6,7 @@ CONFIG_KEYS=(
     TEMPERATURE_SOURCES REQUIRED_TEMPERATURE_SOURCES WITH_GPU_TEMP GPU_TEMP_OFFSET GPU_DEVICES
     IDRAC_SENSOR_INCLUDE_REGEX IDRAC_SENSOR_EXCLUDE_REGEX
     ESXI_HOST ESXI_USERNAME ESXI_PASSWORD ESXI_SSH_KEY ESXI_SSH_PORT
-    SSH_CONNECT_TIMEOUT SSH_STRICT_HOST_KEY_CHECKING DRIVE_DEVICE
+    SSH_CONNECT_TIMEOUT SSH_STRICT_HOST_KEY_CHECKING SSH_KNOWN_HOSTS_FILE DRIVE_DEVICE
     LINUX_DISK_DEVICES LINUX_DISK_TEMP_OFFSET LINUX_DISK_NOCHECK
     REMOTE_GPU_HOSTS REMOTE_GPU_USERNAME REMOTE_GPU_PASSWORD REMOTE_GPU_SSH_KEY
     REMOTE_GPU_SSH_PORT REMOTE_GPU_TEMP_OFFSET REMOTE_GPU_DEVICES
@@ -27,9 +27,22 @@ is_supported_key() {
 }
 
 decode_env_value() {
-    local value="${1:-}"
+    local value="${1:-}" trimmed
+    local single_quoted_comment="^('([^'\\\\]|\\\\.)*')[[:blank:]]*#"
+    local double_quoted_comment='^("([^"\\]|\\.)*")[[:blank:]]*#'
 
     value="${value%$'\r'}"
+    trimmed="${value#"${value%%[![:blank:]]*}"}"
+    if [[ "$trimmed" =~ $single_quoted_comment || "$trimmed" =~ $double_quoted_comment ]]; then
+        value="${BASH_REMATCH[1]}"
+    elif [[ "$trimmed" == \'* || "$trimmed" == \"* ]]; then
+        value="$trimmed"
+    else
+        value="${value%%[[:blank:]]#*}"
+        value="${value#"${value%%[![:blank:]]*}"}"
+    fi
+    value="${value%"${value##*[![:blank:]]}"}"
+
     if (( ${#value} >= 2 )) && [[ "${value:0:1}" == "'" && "${value: -1}" == "'" ]]; then
         value="${value:1:${#value}-2}"
         value="${value//\\\'/\'}"

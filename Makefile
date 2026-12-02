@@ -1,4 +1,4 @@
-.PHONY: test test-container test-image validate validate-example tui monitor monitor-demo docker-build
+.PHONY: test test-docs test-container test-image validate validate-example tui monitor monitor-demo docker-build
 
 LOCAL_IMAGE ?= idrac-fan-control:local
 TEST_COMMANDS = bash -n src/FanControlWithEsxiSmart.sh && \
@@ -13,6 +13,9 @@ TEST_COMMANDS = bash -n src/FanControlWithEsxiSmart.sh && \
 test:
 	$(TEST_COMMANDS)
 
+test-docs:
+	python3 tests/check-docs.py
+
 test-container: docker-build
 	$(MAKE) test-image
 
@@ -26,6 +29,8 @@ test-image:
 	docker run --rm --network none "$(LOCAL_IMAGE)" monitor --demo --once
 	bash tests/container-image.test.sh "$(LOCAL_IMAGE)"
 	bash tests/docker-stop.test.sh "$(LOCAL_IMAGE)"
+	bash tests/controller-lifecycle.test.sh "$(LOCAL_IMAGE)"
+	bash tests/truenas-compose.test.sh "$(LOCAL_IMAGE)"
 
 validate:
 	@test -f .env || { echo "Missing .env; run 'make tui' first" >&2; exit 1; }

@@ -21,6 +21,13 @@ assert_contains() {
     [[ "$output" == *"$needle"* ]] || fail "expected '$needle' in monitor output: $output"
 }
 
+assert_line() {
+    local expected="$1" output="$2"
+    if [[ $'\n'"$output"$'\n' != *$'\n'"$expected"$'\n'* ]]; then
+        fail "expected line '$expected' in monitor output: $output"
+    fi
+}
+
 snapshot() {
     bash "$MONITOR" --log "$1" --once
 }
@@ -40,7 +47,7 @@ EOF
 before="$(sha256sum "$log_file")"
 mtime="$(stat -c '%y' "$log_file")"
 snapshot_output="$(snapshot "$log_file")"
-assert_contains "Normal" "$snapshot_output"
+assert_line "Normal" "$snapshot_output"
 assert_contains "71" "$snapshot_output"
 assert_contains "44%" "$snapshot_output"
 assert_contains "Temperature trend" "$snapshot_output"
@@ -49,7 +56,8 @@ assert_contains "idrac:CPU Temp=71C" "$snapshot_output"
 assert_contains "2026-11-30 16:01:00" "$snapshot_output"
 [[ "$(sha256sum "$log_file")" == "$before" ]] || fail "snapshot changed the control log"
 [[ "$(stat -c '%y' "$log_file")" == "$mtime" ]] || fail "snapshot refreshed the control log"
-assert_contains "Normal" "$(timeout 5 bash "$MONITOR" --log "$log_file")"
+snapshot_output="$(timeout 5 bash "$MONITOR" --log "$log_file")" || fail "noninteractive monitor did not exit successfully"
+assert_line "Normal" "$snapshot_output"
 
 cat >> "$log_file" <<'EOF'
 2026-11-30 16:02:00 status=failsafe temp=unknown level=failsafe fan=70% details="temperature read failed"
@@ -58,7 +66,7 @@ malformed record
 EOF
 printf '%s' '2026-11-30 16:04:00 status=ok temp=76 level=high fan=' >> "$log_file"
 snapshot_output="$(snapshot "$log_file")"
-assert_contains "Fail-safe" "$snapshot_output"
+assert_line "Fail-safe" "$snapshot_output"
 assert_contains "70%" "$snapshot_output"
 assert_contains "temperature read failed" "$snapshot_output"
 [[ "$snapshot_output" != *'999%'* ]] || fail "invalid duty was rendered"
@@ -71,13 +79,41 @@ assert_contains "idrac:Inlet Temp=66C" "$snapshot_output"
 
 touch -d '2 hours ago' "$log_file"
 snapshot_output="$(snapshot "$log_file")"
-assert_contains "Stale" "$snapshot_output"
+assert_line "Stale (Normal)" "$snapshot_output"
 assert_contains "34%" "$snapshot_output"
 
 touch -d 'tomorrow' "$log_file"
 snapshot_output="$(snapshot "$log_file")"
-assert_contains "Normal" "$snapshot_output"
-[[ "$snapshot_output" != *'Stale'* ]] || fail "future log mtime reported as stale"
+assert_line "Normal" "$snapshot_output"
+
+# Malformed records within the bounded byte window cannot displace valid history.
+for (( sample = 0; sample < 50; sample++ )); do
+    printf '%s\n' '2026-11-30 16:06:00 status=ok temp=66 level=low fan=34% details="idrac:Inlet Temp=66C"' 'malformed record'
+done > "$log_file"
+snapshot_output="$(bash "$MONITOR" --log "$log_file" --once --ascii)"
+assert_line "Normal" "$snapshot_output"
+history="$(sed -n 's/^Temperature trend //p' <<< "$snapshot_output")"
+[[ ${#history} == 48 ]] || fail "expected 48 valid temperature samples, got ${#history}"
+
+# Replace the file immediately after tail reads the old records.
+rotated_log="$TEST_DIR/rotated.log"
+printf '%s\n' '2026-11-30 16:07:00 status=failsafe temp=unknown level=failsafe fan=70% details="temperature read failed"' > "$rotated_log"
+touch -d '2 hours ago' "$log_file"
+mkdir "$TEST_DIR/bin"
+cat > "$TEST_DIR/bin/tail" <<'MOCK'
+#!/usr/bin/env bash
+set -e
+"$MONITOR_TEST_TAIL" "$@"
+if [[ "$1" == -c ]]; then
+    mv -- "$MONITOR_TEST_ROTATED_LOG" "${@: -1}"
+fi
+MOCK
+chmod +x "$TEST_DIR/bin/tail"
+snapshot_output="$(MONITOR_TEST_TAIL="$(command -v tail)" MONITOR_TEST_ROTATED_LOG="$rotated_log" \
+    PATH="$TEST_DIR/bin:$PATH" bash "$MONITOR" --log "$log_file" --once)"
+assert_line "Freshness unknown (Normal)" "$snapshot_output"
+snapshot_output="$(snapshot "$log_file")"
+assert_line "Fail-safe" "$snapshot_output"
 
 demo_output="$(bash "$MONITOR" --demo --once --ascii)"
 assert_contains "DEMO" "$demo_output"
