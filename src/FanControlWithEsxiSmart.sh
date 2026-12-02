@@ -109,7 +109,7 @@ Usage:
   ${PROGRAM_NAME} validate             Validate local configuration
   ${PROGRAM_NAME} config               Print the effective configuration (secrets redacted)
   ${PROGRAM_NAME} diagnose             Probe every configured dependency without changing fans
-  ${PROGRAM_NAME} healthcheck          Check config and automatic control loop freshness
+  ${PROGRAM_NAME} healthcheck          Check for a recent cycle from the running auto controller
 
 The command defaults to OPERATION_MODE when no argument is supplied.
 EOF
@@ -220,21 +220,27 @@ require_value() {
     fi
 }
 
-validate_integer_range() {
-    local name="$1"
-    local value="$2"
-    local min="$3"
-    local max="$4"
+decimal_in_range() {
+    local digits="$1" min="$2" max="$3"
+    local LC_ALL=C
 
-    if ! is_integer "$value"; then
-        log "ERROR" "${name} must be an integer, got '${value}'"
+    [[ "$digits" =~ ^[0-9]+$ ]] || return 1
+    digits="${digits#"${digits%%[!0]*}"}"
+    digits="${digits:-0}"
+    # Bound the length before evaluating input as a Bash integer.
+    (( ${#digits} <= ${#max} && digits >= min && digits <= max )) || return 1
+    printf '%s' "$digits"
+}
+
+normalize_config_integer() {
+    local name="$1" min="$2" max="$3"
+    local normalized
+
+    if ! normalized="$(decimal_in_range "${!name}" "$min" "$max")"; then
+        log "ERROR" "${name} must be a decimal integer between ${min} and ${max}, got '${!name}'"
         return 1
     fi
-
-    if (( value < min || value > max )); then
-        log "ERROR" "${name} must be between ${min} and ${max}, got ${value}"
-        return 1
-    fi
+    printf -v "$name" '%s' "$normalized"
 }
 
 normalize_sources() {
@@ -386,6 +392,7 @@ validate_sources() {
 validate_config() {
     local command="${1:-$OPERATION_MODE}"
     local error=0
+    local threshold_error=0 duty_error=0 failsafe_error=0
     local sources
 
     case "$command" in
@@ -401,12 +408,12 @@ validate_config() {
         log "ERROR" "DRY_RUN must be a boolean value"
         error=1
     fi
-    validate_integer_range "COMMAND_TIMEOUT" "$COMMAND_TIMEOUT" 1 300 || error=1
-    validate_integer_range "IPMI_TIMEOUT" "$IPMI_TIMEOUT" 1 60 || error=1
-    validate_integer_range "IPMI_RETRIES" "$IPMI_RETRIES" 0 20 || error=1
+    normalize_config_integer COMMAND_TIMEOUT 1 300 || error=1
+    normalize_config_integer IPMI_TIMEOUT 1 60 || error=1
+    normalize_config_integer IPMI_RETRIES 0 20 || error=1
 
     if [[ "$command" == "manual" && -n "$MANUAL_FAN_SPEED" ]]; then
-        validate_integer_range "MANUAL_FAN_SPEED" "$MANUAL_FAN_SPEED" 1 100 || error=1
+        normalize_config_integer MANUAL_FAN_SPEED 1 100 || error=1
     fi
 
     if command_needs_temperature "$command"; then
@@ -417,25 +424,25 @@ validate_config() {
             fi
         done
 
-        validate_integer_range "TEMP_LOW" "$TEMP_LOW" 0 120 || error=1
-        validate_integer_range "TEMP_MEDIUM" "$TEMP_MEDIUM" 0 120 || error=1
-        validate_integer_range "TEMP_HIGH" "$TEMP_HIGH" 0 120 || error=1
-        validate_integer_range "TEMP_CRITICAL" "$TEMP_CRITICAL" 0 120 || error=1
-        validate_integer_range "FAN_SPEED_IDLE" "$FAN_SPEED_IDLE" 1 100 || error=1
-        validate_integer_range "FAN_SPEED_LOW" "$FAN_SPEED_LOW" 1 100 || error=1
-        validate_integer_range "FAN_SPEED_MEDIUM" "$FAN_SPEED_MEDIUM" 1 100 || error=1
-        validate_integer_range "FAN_SPEED_HIGH" "$FAN_SPEED_HIGH" 1 100 || error=1
-        validate_integer_range "FAN_SPEED_CRITICAL" "$FAN_SPEED_CRITICAL" 1 100 || error=1
-        validate_integer_range "FAILSAFE_FAN_SPEED" "$FAILSAFE_FAN_SPEED" 1 100 || error=1
-        validate_integer_range "CHECK_INTERVAL" "$CHECK_INTERVAL" 1 86400 || error=1
-        validate_integer_range "SSH_CONNECT_TIMEOUT" "$SSH_CONNECT_TIMEOUT" 1 300 || error=1
-        validate_integer_range "ESXI_SSH_PORT" "$ESXI_SSH_PORT" 1 65535 || error=1
-        validate_integer_range "REMOTE_GPU_SSH_PORT" "$REMOTE_GPU_SSH_PORT" 1 65535 || error=1
-        validate_integer_range "GPU_TEMP_OFFSET" "$GPU_TEMP_OFFSET" 0 120 || error=1
-        validate_integer_range "LINUX_DISK_TEMP_OFFSET" "$LINUX_DISK_TEMP_OFFSET" 0 120 || error=1
-        validate_integer_range "REMOTE_GPU_TEMP_OFFSET" "$REMOTE_GPU_TEMP_OFFSET" 0 120 || error=1
-        validate_integer_range "HYSTERESIS" "$HYSTERESIS" 0 30 || error=1
-        validate_integer_range "HEALTHCHECK_MAX_AGE" "$HEALTHCHECK_MAX_AGE" 0 86400 || error=1
+        normalize_config_integer TEMP_LOW 0 120 || threshold_error=1
+        normalize_config_integer TEMP_MEDIUM 0 120 || threshold_error=1
+        normalize_config_integer TEMP_HIGH 0 120 || threshold_error=1
+        normalize_config_integer TEMP_CRITICAL 0 120 || threshold_error=1
+        normalize_config_integer FAN_SPEED_IDLE 1 100 || duty_error=1
+        normalize_config_integer FAN_SPEED_LOW 1 100 || duty_error=1
+        normalize_config_integer FAN_SPEED_MEDIUM 1 100 || duty_error=1
+        normalize_config_integer FAN_SPEED_HIGH 1 100 || duty_error=1
+        normalize_config_integer FAN_SPEED_CRITICAL 1 100 || duty_error=1
+        normalize_config_integer FAILSAFE_FAN_SPEED 1 100 || failsafe_error=1
+        normalize_config_integer CHECK_INTERVAL 1 86400 || error=1
+        normalize_config_integer SSH_CONNECT_TIMEOUT 1 300 || error=1
+        normalize_config_integer ESXI_SSH_PORT 1 65535 || error=1
+        normalize_config_integer REMOTE_GPU_SSH_PORT 1 65535 || error=1
+        normalize_config_integer GPU_TEMP_OFFSET 0 120 || error=1
+        normalize_config_integer LINUX_DISK_TEMP_OFFSET 0 120 || error=1
+        normalize_config_integer REMOTE_GPU_TEMP_OFFSET 0 120 || error=1
+        normalize_config_integer HYSTERESIS 0 30 || error=1
+        normalize_config_integer HEALTHCHECK_MAX_AGE 0 86400 || error=1
 
         case "$(printf '%s' "$LOG_LEVEL" | tr '[:lower:]' '[:upper:]')" in
             DEBUG|INFO|WARN|ERROR) ;;
@@ -456,24 +463,21 @@ validate_config() {
         validate_awk_regex "IDRAC_SENSOR_INCLUDE_REGEX" "$IDRAC_SENSOR_INCLUDE_REGEX" || error=1
         validate_awk_regex "IDRAC_SENSOR_EXCLUDE_REGEX" "$IDRAC_SENSOR_EXCLUDE_REGEX" || error=1
 
-        if is_integer "$TEMP_LOW" && is_integer "$TEMP_MEDIUM" && is_integer "$TEMP_HIGH" && is_integer "$TEMP_CRITICAL"; then
-            if (( TEMP_LOW >= TEMP_MEDIUM || TEMP_MEDIUM >= TEMP_HIGH || TEMP_HIGH >= TEMP_CRITICAL )); then
-                log "ERROR" "Temperature thresholds must increase: TEMP_LOW < TEMP_MEDIUM < TEMP_HIGH < TEMP_CRITICAL"
-                error=1
-            fi
+        if (( threshold_error || duty_error || failsafe_error )); then
+            error=1
         fi
-
-        if is_integer "$FAN_SPEED_IDLE" && is_integer "$FAN_SPEED_LOW" && is_integer "$FAN_SPEED_MEDIUM" \
-            && is_integer "$FAN_SPEED_HIGH" && is_integer "$FAN_SPEED_CRITICAL"; then
-            if (( FAN_SPEED_IDLE > FAN_SPEED_LOW || FAN_SPEED_LOW > FAN_SPEED_MEDIUM \
-                || FAN_SPEED_MEDIUM > FAN_SPEED_HIGH || FAN_SPEED_HIGH > FAN_SPEED_CRITICAL )); then
-                log "ERROR" "Fan speeds must not decrease from idle through critical"
-                error=1
-            fi
-            if is_integer "$FAILSAFE_FAN_SPEED" && (( FAILSAFE_FAN_SPEED < FAN_SPEED_CRITICAL )); then
-                log "ERROR" "FAILSAFE_FAN_SPEED must be at least FAN_SPEED_CRITICAL"
-                error=1
-            fi
+        if (( ! threshold_error && (TEMP_LOW >= TEMP_MEDIUM || TEMP_MEDIUM >= TEMP_HIGH || TEMP_HIGH >= TEMP_CRITICAL) )); then
+            log "ERROR" "Temperature thresholds must increase: TEMP_LOW < TEMP_MEDIUM < TEMP_HIGH < TEMP_CRITICAL"
+            error=1
+        fi
+        if (( ! duty_error && (FAN_SPEED_IDLE > FAN_SPEED_LOW || FAN_SPEED_LOW > FAN_SPEED_MEDIUM \
+            || FAN_SPEED_MEDIUM > FAN_SPEED_HIGH || FAN_SPEED_HIGH > FAN_SPEED_CRITICAL) )); then
+            log "ERROR" "Fan speeds must not decrease from idle through critical"
+            error=1
+        fi
+        if (( ! duty_error && ! failsafe_error && FAILSAFE_FAN_SPEED < FAN_SPEED_CRITICAL )); then
+            log "ERROR" "FAILSAFE_FAN_SPEED must be at least FAN_SPEED_CRITICAL"
+            error=1
         fi
     fi
 
@@ -524,8 +528,11 @@ set_fan_speed() {
     local fan_speed="$1"
     local hex_speed
 
-    validate_integer_range "fan speed" "$fan_speed" 1 100 || return 1
-    hex_speed="$(fan_speed_to_hex "$fan_speed")"
+    if ! fan_speed="$(decimal_in_range "$fan_speed" 1 100)"; then
+        log "ERROR" "Fan speed must be a decimal integer between 1 and 100"
+        return 1
+    fi
+    hex_speed="$(fan_speed_to_hex "$fan_speed")" || return 1
 
     log "INFO" "Setting fan speed to ${fan_speed}% (0x${hex_speed})"
     if ! run_ipmitool raw 0x30 0x30 0x01 0x00 \
@@ -778,7 +785,7 @@ parse_smartctl_temperature() {
             )
         ]
         | map(if type == "string" then (tonumber? // empty) else . end)
-        | map(select(type == "number"))
+        | map(select(type == "number" and . >= -20 and . <= 150))
         | (.[0] // empty)
         | round
     ' 2>/dev/null
@@ -873,9 +880,9 @@ read_remote_gpu_inventory() {
 }
 
 discover_remote_gpus() {
-    validate_integer_range "REMOTE_GPU_SSH_PORT" "$REMOTE_GPU_SSH_PORT" 1 65535 \
-        && validate_integer_range "SSH_CONNECT_TIMEOUT" "$SSH_CONNECT_TIMEOUT" 1 300 \
-        && validate_integer_range "COMMAND_TIMEOUT" "$COMMAND_TIMEOUT" 1 300 \
+    normalize_config_integer REMOTE_GPU_SSH_PORT 1 65535 \
+        && normalize_config_integer SSH_CONNECT_TIMEOUT 1 300 \
+        && normalize_config_integer COMMAND_TIMEOUT 1 300 \
         && validate_remote_gpu_connection \
         && read_remote_gpu_inventory
 }
@@ -1367,6 +1374,40 @@ manual_mode() {
     set_fan_speed "$speed"
 }
 
+controller_process_identity() {
+    local pid="$1" stat boot_id namespace
+    local -a fields
+
+    [[ "$pid" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    IFS= read -r stat 2>/dev/null < "/proc/${pid}/stat" || return 1
+    # The process name is enclosed in parentheses and can contain spaces or parentheses.
+    IFS=' ' read -r -a fields <<< "${stat##*) }"
+    [[ "${fields[0]:-}" != [ZXx] && -n "${fields[19]:-}" ]] || return 1
+    IFS= read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
+    namespace="$(readlink /proc/self/ns/pid)" || return 1
+    printf '%s:%s:%s' "$boot_id" "$namespace" "${fields[19]}"
+}
+
+monotonic_seconds() {
+    local uptime _idle
+    read -r uptime _idle < /proc/uptime || return 1
+    printf '%s' "${uptime%%.*}"
+}
+
+write_health_state() {
+    local pid="$1" identity="$2" max_age="$3"
+    local state_path="${LOG_DIR}/${LOG_FILE}.health" completed temporary
+
+    completed="$(monotonic_seconds)" || return 1
+    temporary="$(mktemp -- "${state_path}.XXXXXX")" || return 1
+    if printf '%s %s %s %s\n' "$pid" "$identity" "$completed" "$max_age" > "$temporary" \
+        && mv -fT -- "$temporary" "$state_path"; then
+        return 0
+    fi
+    rm -f -- "$temporary"
+    return 1
+}
+
 cleanup_auto_mode() {
     local job_pid="$1" decision_file="$2"
     trap - EXIT
@@ -1381,11 +1422,16 @@ cleanup_auto_mode() {
 
 auto_mode() {
     local job_pid="" decision_file decision_line
+    local controller_pid="$BASHPID" health_identity="" max_age="$HEALTHCHECK_MAX_AGE"
 
     prepare_log_dir || {
         log "ERROR" "Cannot write log file at ${LOG_DIR}/${LOG_FILE}"
         return 1
     }
+    if [[ -n "$LOG_DIR" ]] && ! health_identity="$(controller_process_identity "$controller_pid")"; then
+        log "WARN" "Cannot identify the running controller for health checks"
+    fi
+    (( max_age == 0 )) && max_age=$((CHECK_INTERVAL * 3 + COMMAND_TIMEOUT))
     decision_file="$(mktemp)" || return 1
     trap 'cleanup_auto_mode "$job_pid" "$decision_file"' EXIT
     trap 'exit 130' INT TERM
@@ -1404,7 +1450,13 @@ auto_mode() {
             IFS= read -r decision_line < "$decision_file" || true
         fi
         job_pid=""
-        control_cycle "$decision_line" || log "ERROR" "Control cycle failed"
+        if control_cycle "$decision_line"; then
+            if [[ -n "$health_identity" ]] && ! write_health_state "$controller_pid" "$health_identity" "$max_age"; then
+                log "WARN" "Cannot publish controller health at ${LOG_DIR}/${LOG_FILE}.health"
+            fi
+        else
+            log "ERROR" "Control cycle failed"
+        fi
         sleep "$CHECK_INTERVAL" &
         job_pid=$!
         wait "$job_pid"
@@ -1588,41 +1640,43 @@ diagnose_mode() {
 }
 
 healthcheck_mode() {
-    local log_path
-    local modified
-    local now
-    local age
-    local max_age
+    local state_path pid identity current_identity completed max_age extra now age
+    local -a records=()
 
-    [[ "$OPERATION_MODE" == "auto" ]] || return 0
     if [[ -z "$LOG_DIR" ]]; then
         log "ERROR" "Healthcheck cannot verify auto mode when LOG_DIR is disabled"
         return 1
     fi
 
-    log_path="${LOG_DIR}/${LOG_FILE}"
-    if [[ ! -s "$log_path" ]]; then
-        log "ERROR" "Healthcheck has no control-cycle record at ${log_path}"
+    state_path="${LOG_DIR}/${LOG_FILE}.health"
+    if [[ ! -f "$state_path" || ! -r "$state_path" ]]; then
+        log "ERROR" "Healthcheck has no completed control cycle at ${state_path}"
         return 1
     fi
 
-    if ! modified="$(stat -c '%Y' "$log_path" 2>/dev/null)"; then
-        log "ERROR" "Healthcheck cannot read the modification time for ${log_path}"
+    if ! mapfile -t -n 2 records < "$state_path" || (( ${#records[@]} != 1 )) \
+        || ! IFS=' ' read -r pid identity completed max_age extra <<< "${records[0]}" \
+        || [[ ! "$completed" =~ ^(0|[1-9][0-9]{0,11})$ || ! "$max_age" =~ ^[1-9][0-9]{0,5}$ || -n "$extra" ]]; then
+        log "ERROR" "Healthcheck found invalid controller state at ${state_path}"
         return 1
     fi
 
-    now="$(date '+%s')"
-    age=$((now - modified))
-    (( age < 0 )) && age=0
-    max_age="$HEALTHCHECK_MAX_AGE"
-    (( max_age == 0 )) && max_age=$((CHECK_INTERVAL * 3 + COMMAND_TIMEOUT))
+    if ! current_identity="$(controller_process_identity "$pid")" || [[ "$identity" != "$current_identity" ]]; then
+        log "ERROR" "Healthcheck has no completed cycle from the running auto controller"
+        return 1
+    fi
 
+    if ! now="$(monotonic_seconds)" || (( completed > now )); then
+        log "ERROR" "Healthcheck cannot determine the age of the last completed cycle"
+        return 1
+    fi
+    age=$((now - completed))
     if (( age > max_age )); then
-        log "ERROR" "Healthcheck control loop is stale: last record ${age}s ago (limit ${max_age}s)"
+        log "ERROR" "Healthcheck control loop is stale: last completed cycle ${age}s ago (limit ${max_age}s)"
         return 1
     fi
 
-    log "DEBUG" "Healthcheck passed: last control record ${age}s ago"
+    log "DEBUG" "Healthcheck passed: last completed cycle ${age}s ago"
 }
 
 status_mode() {
@@ -1661,7 +1715,6 @@ main() {
             return 0
             ;;
         healthcheck)
-            validate_config "$OPERATION_MODE" || return 1
             healthcheck_mode
             return $?
             ;;

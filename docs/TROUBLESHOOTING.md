@@ -34,7 +34,7 @@ tail -n 100 logs/fan_control.log
 | iDRAC 能讀取但風扇寫入被拒絕 | 確認帳號權限、機型和韌體是否支援 OEM 風扇指令。依快速開始的步驟執行受監督的手動測試與還原。 |
 | 溫度來源顯示 FAIL | 來源沒有可用讀值。逐項查感測器過濾、裝置掛載、SSH 或 GPU 依賴。 |
 | 出現 `failsafe` | 目前所有讀值都無效，或設定的必要來源缺少有效讀值。比對容器警告並修復來源。 |
-| 容器顯示 `unhealthy` | 確認自動控制是否持續寫入週期紀錄，並檢查近幾輪有無寫入錯誤、來源逾時或掛載權限問題。 |
+| 容器顯示 `unhealthy` | 用 `docker exec idrac-fan-control fan-control.sh healthcheck` 查看原因。重啟後要等這次的自動控制完成第一輪。若一直無法完成，查看容器日誌中的 IPMI 寫入錯誤、來源逾時或掛載權限問題。 |
 | 容器反覆重啟 | 從 `docker compose logs` 查看啟動時的驗證和權限錯誤。修正後先重新執行 `validate` 與 `diagnose`。 |
 | 停止後仍是手動轉速 | 確認服務已停和 iDRAC 可達。重跑 `restore`，並在 iDRAC 確認還原。 |
 
@@ -108,7 +108,9 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml run --rm \
 
 `diagnose` 逐一檢查所有啟用來源。只要有一個來源完全沒有有效讀值，這次診斷就會失敗。執行自動控制時，`REQUIRED_TEMPERATURE_SOURCES` 中任一來源失聯會讓該次決策失敗。`FAILSAFE_ON_ERROR=true` 時會使用 `FAILSAFE_FAN_SPEED`。設為 `false` 時會保留先前套用的占空比。多裝置來源的單一裝置失敗會寫警告，至少一筆有效讀值即可滿足該來源。
 
-在 `auto` 模式，健康檢查以 `fan_control.log` 的最近更新時間判斷控制週期是否在運作。完成的 fail-safe 週期也會寫入紀錄。預設最大時間為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒，可用 `HEALTHCHECK_MAX_AGE` 調整。從 iDRAC 查看實際溫度與 RPM，並留意日誌中的 `failsafe` 和還原失敗訊息。
+健康檢查讀取目前的 `auto` 程序完成週期後寫出的狀態檔，與儀表板使用的歷史日誌獨立。預設有效時間為 `CHECK_INTERVAL * 3 + COMMAND_TIMEOUT` 秒。修改 `HEALTHCHECK_MAX_AGE` 後需重新啟動程序。完成保護轉速的週期也算健康。請留意日誌中的 `failsafe` 和還原失敗訊息，並從 iDRAC 查看實際溫度與 RPM。
+
+自訂掛載時，請讓控制器能在日誌所在目錄建立及更新 `fan_control.log.health`。若自訂 `LOG_FILE`，狀態檔名會接在該檔名後加上 `.health`。
 
 ## 回報問題
 

@@ -52,8 +52,10 @@ parse_args() {
 
 seconds_or_default() {
     local value="$1"
+    value="${value#"${value%%[!0]*}"}"
+    value="${value:-0}"
     if [[ "$value" =~ ^[0-9]{1,6}$ ]]; then
-        printf '%s' "$((10#$value))"
+        printf '%s' "$value"
     else
         printf '%s' "$2"
     fi

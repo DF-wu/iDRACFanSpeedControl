@@ -12,7 +12,7 @@ docker logs --tail 100 idrac-fan-control
 tail -n 100 logs/fan_control.log
 ~~~
 
-`fan_control.log` 記錄控制週期的狀態、決策溫度、速度和感測來源。Compose 的健康檢查根據紀錄的新鮮程度判斷控制迴圈是否持續運作。遇到 `unhealthy` 時，先比對容器日誌與唯讀診斷輸出。 [故障排除](docs/TROUBLESHOOTING.md)
+`fan_control.log` 記錄控制週期的狀態、決策溫度、速度和感測來源。Docker 健康檢查要求目前執行的 `auto` 程序近期成功完成一輪控制。完成保護轉速的週期也算健康，感測器狀態請看日誌，實際風扇 RPM 請在 iDRAC 查看。遇到 `unhealthy` 時，可用 `docker exec idrac-fan-control fan-control.sh healthcheck` 查看原因。 [故障排除](docs/TROUBLESHOOTING.md)
 
 ## 即時儀表板
 
@@ -60,7 +60,7 @@ docker run --rm --network host -v "$PWD/config:/config:ro" \
 | `manual 100` | 設定指定百分比，範圍 1–100。沒有參數時可用 `MANUAL_FAN_SPEED` |
 | `restore` | 將風扇交回 Dell 自動控制 |
 | `auto` | 持續監測溫度並依曲線控制風扇 |
-| `healthcheck` | 檢查設定與 auto 模式的控制週期紀錄 |
+| `healthcheck` | 檢查目前的 `auto` 程序及最近一次成功週期。請在執行中的控制器容器內使用 |
 
 `manual` 和 `once` 執行後會保留已套用的速度。執行前先停掉持續控制的服務，完成後以 `restore` 交還控制。設定 `DRY_RUN=true` 時，程式只列印預計執行的 IPMI 指令。`diagnose` 會將 IPMI 連線標為 `SKIP`，並以非零狀態結束。
 
