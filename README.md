@@ -85,4 +85,4 @@ docker run --rm --network host -e DRY_RUN=false \
 - Choose disks and GPUs, set offsets, and learn how fan duty is calculated. [Temperature source guide](docs/TEMPERATURE_SOURCES.md)
 - Read the live dashboard and diagnose setup problems. [Dashboard guide](docs/MONITOR.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
-[MIT license](LICENSE)
+[MITNC-1.1 license](LICENSE) (MIT + No Capture; source-available, not OSI open source)

@@ -85,4 +85,4 @@ docker run --rm --network host -e DRY_RUN=false \
 - 選擇磁碟與 GPU，設定溫度偏移量，了解風扇占空比如何計算。 [設定精靈](USAGE_GUIDE.md#用設定精靈選擇溫度來源)
 - 查看即時監控與診斷方法。 [儀表板說明](USAGE_GUIDE.md#即時儀表板) · [故障排除](docs/TROUBLESHOOTING.md)
 
-[MIT 授權](LICENSE)
+[MITNC-1.1 授權](LICENSE)（MIT + No Capture，source-available，並非 OSI 開源授權）
