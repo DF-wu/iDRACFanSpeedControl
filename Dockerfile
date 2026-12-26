@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY src/FanControlWithEsxiSmart.sh src/fan-control-config.sh src/fan-control-monitor.sh src/fan-control-tui.sh /usr/local/bin/
 COPY .env.example /usr/local/.env.example
+COPY LICENSE /usr/share/licenses/idrac-fan-control/LICENSE
 
 RUN ln -s FanControlWithEsxiSmart.sh /usr/local/bin/fan-control.sh \
     && chmod +x /usr/local/bin/FanControlWithEsxiSmart.sh \
