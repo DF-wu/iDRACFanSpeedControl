@@ -7,6 +7,7 @@
 - A failed IPMI fan write triggers a Dell automatic-control restore attempt. Normal container stop attempts restoration when `RESTORE_AUTO_ON_EXIT=true`, including while waiting on temperature probes. [Operations and recovery](USAGE_GUIDE.md)
 - Fan duties with leading zeros are interpreted as decimal. Invalid or overflowing duty values are rejected before IPMI writes. Linux SMART readings fall back to a plausible NVMe or ATA value when an earlier temperature field is invalid. Docker health requires a recent successful cycle from the running auto controller. [Temperature sources](docs/TEMPERATURE_SOURCES.md) · [Service health](USAGE_GUIDE.md#查看服務狀態)
 - The standard image uses Ubuntu 24.04 with optional local NVIDIA access. The TrueNAS Compose recipe stores settings and logs in a dataset. CI tests the built image, verifies it before publication, and checks anonymous downloads. [TrueNAS setup](docs/TRUENAS.md) · [Release checklist](docs/RELEASING.md)
+- The license changes from MIT to MITNC-1.1 (MIT + No Capture), a source-available license. Copies already released under MIT stay under MIT. [License](LICENSE)
 
 ### Upgrading from v2.0.1
 
